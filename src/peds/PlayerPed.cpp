@@ -32,6 +32,79 @@ bool CPlayerPed::bDontAllowWeaponChange;
 bool CPlayerPed::bDebugPlayerInfo;
 #endif
 
+#ifdef PSP
+// Over-the-shoulder free aim, inspired by ClassicAxis (_AG / gennariarmando).
+// Hold R, then press d-pad down. It lasts until R is released. Camera: Cam.cpp
+bool pspShoulderAim;
+
+static bool
+PspIsShoulderWeapon(eWeaponType weapon)
+{
+	return weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
+		weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5;
+}
+
+static void
+PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
+{
+	extern int pspFreeAimReq;
+	extern bool pspOrbitCam;
+	static bool previousMouseCam;
+
+	int32 camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+	PedState state = ped->GetPedState();
+	bool allowed = ped == FindPlayerPed() && pad && pad->GetTarget() && !pad->GetLookBehindForPed() &&
+		!ped->bInVehicle && !ped->m_attachedTo && !ped->bIsDucking && !ped->bIsInTheAir &&
+		(state == PED_NONE || state == PED_IDLE || state == PED_ATTACK || state == PED_AIM_GUN) &&
+		ped->m_nSelectedWepSlot == ped->m_currentWeapon && PspIsShoulderWeapon(ped->GetWeapon()->m_eWeaponType) &&
+		!TheCamera.m_WideScreenOn && !TheCamera.Using1stPersonWeaponMode() &&
+		(camMode == CCam::MODE_FOLLOWPED || camMode == CCam::MODE_SYPHON);
+
+	if (!pspShoulderAim) {
+		if (allowed && pspFreeAimReq) {
+			ped->ClearWeaponTarget();	// drop the lock-on
+			previousMouseCam = CCamera::m_bUseMouse3rdPerson;
+			CCamera::m_bUseMouse3rdPerson = true;	// shots and crosshair follow the screen
+			pspOrbitCam = false;
+			pspShoulderAim = true;
+		}
+	} else if (!allowed) {
+		pspShoulderAim = false;
+		CCamera::m_bUseMouse3rdPerson = previousMouseCam;
+		if (ped->GetPedState() == PED_AIM_GUN || ped->GetPedState() == PED_ATTACK)
+			ped->ClearPointGunAt();
+		else
+			ped->ClearAimFlag();
+	}
+}
+
+// Turn Tommy to the camera and point the gun where the crosshair is
+static void
+PspShoulderAimPed(CPlayerPed *ped)
+{
+	CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+	// the camera has not switched over yet on the first frame
+	if (cam.Mode != CCam::MODE_FOLLOWPED)
+		return;
+
+	float heading = CGeneral::LimitRadianAngle(Atan2(-cam.Front.x, cam.Front.y));
+	ped->m_fRotationCur = heading;
+	ped->m_fRotationDest = heading;
+	ped->SetHeading(heading);
+
+	ped->m_cachedCamSource = cam.Source;
+	ped->m_cachedCamFront = cam.Front;
+	ped->m_cachedCamUp = cam.Up;
+	ped->m_bFreeAimActive = true;
+	ped->SetLookFlag(heading, true, true);
+	ped->SetAimFlag(heading);
+	ped->SetLookTimer(INT32_MAX);
+	ped->m_fFPSMoveHeading = TheCamera.Find3rdPersonQuickAimPitch();
+	if (ped->GetPedState() != PED_ATTACK && ped->GetPedState() != PED_AIM_GUN)
+		ped->SetPointGunAt(nil);
+}
+#endif
+
 const uint32 CPlayerPed::nSaveStructSize =
 #ifdef COMPATIBLE_SAVES
 	1752;
@@ -1266,20 +1339,6 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 
 	if (!m_pFire) {
 		eWeaponType weapon = GetWeapon()->m_eWeaponType;
-#ifdef PSP
-		// free aim (R + down, like VCS): pistols and SMGs aim in first person
-		extern int pspFreeAimReq;
-		if (pspFreeAimReq && padUsed->GetTarget() && !m_attachedTo &&
-			(weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
-			 weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5)) {
-			ClearWeaponTarget();
-			TheCamera.SetNewPlayerWeaponMode(CCam::MODE_M16_1STPERSON, 0, 0);
-			m_fMoveSpeed = 0.0f;
-			CAnimManager::BlendAnimation(GetClump(), ASSOCGRP_STD, ANIM_STD_IDLE, 1000.0f);
-			SetPedState(PED_SNIPER_MODE);
-			return;
-		}
-#endif
 		if (weapon == WEAPONTYPE_ROCKETLAUNCHER || weapon == WEAPONTYPE_SNIPERRIFLE ||
 			weapon == WEAPONTYPE_LASERSCOPE || weapon == WEAPONTYPE_M4 ||
 			weapon == WEAPONTYPE_RUGER || weapon == WEAPONTYPE_M60 ||
@@ -1428,6 +1487,11 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 			ClearPointGunAt();
 		}
 	}
+#endif
+
+#ifdef PSP
+	if (pspShoulderAim)
+		PspShoulderAimPed(this);
 #endif
 
 	if (padUsed->GetTarget() && m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT && !TheCamera.Using1stPersonWeaponMode() && weaponInfo->IsFlagSet(WEAPONFLAG_CANAIM)) {
@@ -1679,6 +1743,11 @@ CPlayerPed::ProcessControl(void)
 {
 	// Mobile has some debug/abandoned cheat thing in here: "gbFrankenTommy"
 
+#ifdef PSP
+	if (this == FindPlayerPed())
+		PspUpdateShoulderAim(this, CPad::GetPad(0));
+#endif
+
 	if (m_nEvadeAmount != 0)
 		--m_nEvadeAmount;
 
@@ -1821,6 +1890,13 @@ CPlayerPed::ProcessControl(void)
 					if (padUsed)
 						PlayerControlSniper(padUsed);
 
+#ifdef PSP
+				} else if (pspShoulderAim) {
+					// one nub: it aims, so Tommy stands still
+					m_fMoveSpeed = 0.0f;
+					SetMoveState(PEDMOVE_STILL);
+					SetRealMoveAnim();
+#endif
 				} else if (TheCamera.Cams[0].Using3rdPersonMouseCam()
 #ifdef FREE_CAM
 					&& !CCamera::bFreeCam
