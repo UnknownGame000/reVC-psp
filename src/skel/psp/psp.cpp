@@ -1029,6 +1029,35 @@ startCrashCatcher(void)
 }
 #endif
 
+/* Optional ClassicAxisVC PRX. The PRX is an external file beside EBOOT.PBP.
+ * The first version only validates the shared ABI; it does not patch code.
+ */
+#include "classicaxis_hook_api.h"
+static CaxHookApi caxHookApi = {
+    CAX_HOOK_MAGIC, CAX_HOOK_ABI_VERSION, sizeof(CaxHookApi),
+    CAX_HOOK_STATE_NONE, CAX_GAME_BUILD_TAG, {0}
+};
+static void
+startClassicAxisPlugin(void)
+{
+    char cwd[160], path[220];
+    if(getcwd(cwd, sizeof(cwd)) == nil)
+        return;
+    snprintf(path, sizeof(path), "%s/ClassicAxisVC.prx", cwd);
+    SceUID mod = sceKernelLoadModule(path, 0, nil);
+    if(mod < 0){
+        pspLog("ClassicAxisVC: PRX not found or could not load\n");
+        return;
+    }
+    CaxHookApi *api = &caxHookApi;
+    int status = -1;
+    int r = sceKernelStartModule(mod, sizeof(api), &api, &status, nil);
+    char b[128];
+    snprintf(b, sizeof(b), "ClassicAxisVC: start=%x status=%d state=%u\n",
+        (unsigned)r, status, (unsigned)caxHookApi.plugin_state);
+    pspLog(b);
+}
+
 static void
 startWatchdog(void)
 {
@@ -3166,6 +3195,9 @@ main(int argc, char *argv[])
 #ifndef N3DS
 	if(pspLogOn())	// testing only, like the log
 		startCrashCatcher();
+#endif
+#ifndef N3DS
+	startClassicAxisPlugin();
 #endif
 	checkGameFiles();
 #if !defined(N3DS) && !defined(PSP_LITE)
