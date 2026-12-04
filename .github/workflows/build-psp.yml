@@ -21,3 +21,4 @@ jobs:
         with:
           name: EBOOT
           path: build-psp/src/EBOOT.PBP
+          
