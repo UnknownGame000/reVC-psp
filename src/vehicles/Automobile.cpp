@@ -51,6 +51,7 @@
 #include "Bike.h"
 #include "Wanted.h"
 #include "SaveBuf.h"
+#include "ManualDriveby.h"
 
 bool bAllCarCheat;
 
@@ -3875,7 +3876,8 @@ CAutomobile::DoDriveByShootings(void)
 		return;
 
 	CWeapon *weapon = pDriver->GetWeapon();
-	if(CWeaponInfo::GetWeaponInfo(weapon->m_eWeaponType)->m_nWeaponSlot != WEAPONSLOT_SUBMACHINEGUN)
+	if(CWeaponInfo::GetWeaponInfo(weapon->m_eWeaponType)->m_nWeaponSlot != WEAPONSLOT_SUBMACHINEGUN &&
+	   !CManualDriveby::IsWeaponAllowed(weapon->m_eWeaponType))
 		return;
 
 	weapon->Update(pDriver->m_audioEntityId, nil);
@@ -3894,6 +3896,11 @@ CAutomobile::DoDriveByShootings(void)
 		if(TheCamera.Cams[TheCamera.ActiveCam].LookingRight)
 			lookingRight = true;
 	}
+
+	// manual aim (stick points where the bullets go): the side follows the aim
+	bool manualAim = CManualDriveby::IsAiming();
+	if(manualAim)
+		CManualDriveby::GetSides(&lookingLeft, &lookingRight);
 
 	AnimationId rightAnim = ANIM_STD_CAR_DRIVEBY_RIGHT;
 	AnimationId leftAnim = ANIM_STD_CAR_DRIVEBY_LEFT;
@@ -3922,7 +3929,7 @@ CAutomobile::DoDriveByShootings(void)
 		if (!anim || !anim->IsRunning()) {
 			if (CPad::GetPad(0)->GetCarGunFired() && CTimer::GetTimeInMilliseconds() > weapon->m_nTimer) {
 				weapon->FireFromCar(this, lookingLeft, true);
-				weapon->m_nTimer = CTimer::GetTimeInMilliseconds() + 70;
+				weapon->m_nTimer = CTimer::GetTimeInMilliseconds() + CManualDriveby::FireDelay(weapon->m_eWeaponType);
 			}
 		}
 	}else{
