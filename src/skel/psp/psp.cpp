@@ -2302,6 +2302,9 @@ void CapturePad(RwInt32 padID)
 		b = 0;
 		pad.Lx = pad.Ly = 128;
 	}
+	// weapon wheel (D-pad Left + Right, or hold Select): it takes the input while open
+	extern uint32 pspWeaponWheelFilter(uint32 b, unsigned char *lx, unsigned char *ly);
+	b = pspWeaponWheelFilter(b, &pad.Lx, &pad.Ly);
 	if(pspTestHoldR) b |= PSP_CTRL_RTRIGGER;	// testing aid "sniper"
 	if(pspTestHoldRight) b |= PSP_CTRL_RIGHT;
 	if(pspTestHoldX && gGameState == GS_PLAYING_GAME && FindPlayerVehicle()) b |= PSP_CTRL_CROSS;	// testing aid "holdx": accelerate
