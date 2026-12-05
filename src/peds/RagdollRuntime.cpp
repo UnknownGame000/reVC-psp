@@ -33,7 +33,9 @@ enum {
 
 enum { RD_MAX_STICKS = 48, RD_MAX_NODES = 48, RD_FOLLOW_PARENT = 0xFF };
 
-struct RdStick { uint8 a, b; bool minOnly; float len; };
+enum { RD_EXACT, RD_AT_LEAST, RD_AT_MOST };
+
+struct RdStick { uint8 a, b, kind; float len; };
 
 struct RdBody
 {
@@ -111,21 +113,29 @@ RdFrame(const CVector &up0, const CVector &side0, const CVector &up1, const CVec
 }
 
 static void
-RdAddStick(RdBody &body, int a, int b, float scale, bool minOnly)
+RdAddStick(RdBody &body, int a, int b, float scale, int kind)
 {
 	RdStick &s = body.sticks[body.numSticks++];
 	s.a = a;
 	s.b = b;
-	s.minOnly = minOnly;
+	s.kind = kind;
 	s.len = (body.pos[a] - body.pos[b]).Magnitude()*scale;
 }
 
 static void
 RdAddMin(RdBody &body, int a, int b, float len)
 {
-	RdAddStick(body, a, b, 1.0f, true);
+	RdAddStick(body, a, b, 1.0f, RD_AT_LEAST);
 	RdStick &s = body.sticks[body.numSticks-1];
 	if(len < s.len) s.len = len;
+}
+
+static void
+RdAddMax(RdBody &body, int a, int b, float len)
+{
+	RdAddStick(body, a, b, 1.0f, RD_AT_MOST);
+	RdStick &s = body.sticks[body.numSticks-1];
+	if(len > s.len) s.len = len;
 }
 
 static void
@@ -156,10 +166,10 @@ RdInit(RdBody &body, const CVector *points, const CVector &velocity)
 		{RD_RHIP, RD_RKNEE}, {RD_RKNEE, RD_RFOOT},
 	};
 	for(int i = 0; i < (int)(sizeof(rigid)/sizeof(rigid[0])); i++)
-		RdAddStick(body, rigid[i][0], rigid[i][1], 1.0f, false);
+		RdAddStick(body, rigid[i][0], rigid[i][1], 1.0f, RD_EXACT);
 
 	// joint limits: stop things folding through each other
-	RdAddStick(body, RD_CHEST, RD_HEAD, 0.9f, true);
+	RdAddStick(body, RD_CHEST, RD_HEAD, 0.9f, RD_AT_LEAST);
 	float arm = (points[RD_LSHOULDER] - points[RD_LELBOW]).Magnitude() + (points[RD_LELBOW] - points[RD_LHAND]).Magnitude();
 	float leg = (points[RD_LHIP] - points[RD_LKNEE]).Magnitude() + (points[RD_LKNEE] - points[RD_LFOOT]).Magnitude();
 	RdAddMin(body, RD_LSHOULDER, RD_LHAND, arm*0.45f);
@@ -172,6 +182,11 @@ RdInit(RdBody &body, const CVector *points, const CVector &velocity)
 	RdAddMin(body, RD_CHEST, RD_RHAND, 0.2f);
 	RdAddMin(body, RD_CHEST, RD_LKNEE, 0.4f);
 	RdAddMin(body, RD_CHEST, RD_RKNEE, 0.4f);
+	// legs must not open into the splits
+	float hips = (points[RD_LHIP] - points[RD_RHIP]).Magnitude();
+	float thigh = (points[RD_LHIP] - points[RD_LKNEE]).Magnitude();
+	RdAddMax(body, RD_LKNEE, RD_RKNEE, hips + thigh*1.2f);
+	RdAddMax(body, RD_LFOOT, RD_RFOOT, hips + leg);
 }
 
 static void
@@ -212,9 +227,10 @@ RdStep(RdBody &body, float damping, float groundZ, float anchorX, float anchorY)
 			const RdStick &s = body.sticks[i];
 			CVector d = body.pos[s.b] - body.pos[s.a];
 			float l = d.Magnitude();
-			if(l < 0.0001f || (s.minOnly && l >= s.len))
+			if(l < 0.0001f || (s.kind == RD_AT_LEAST && l >= s.len) || (s.kind == RD_AT_MOST && l <= s.len))
 				continue;
-			CVector fix = d*(0.5f*(l - s.len)/l);
+			// the leg spread limit is gentle, a hard one never settles
+			CVector fix = d*((s.kind == RD_AT_MOST ? 0.03f : 0.5f)*(l - s.len)/l);
 			body.pos[s.a] = body.pos[s.a] + fix;
 			body.pos[s.b] = body.pos[s.b] - fix;
 		}
@@ -312,10 +328,10 @@ struct Slot
 	CPed *ped;
 	bool captured;
 	bool asleep;
-	uint32 startFrame, lastFrame;
+	uint32 startFrame, lastFrame, lastPush;
 	float timeLeft;
 	float groundZ;
-	float anchorOffX, anchorOffY, restX, restY;
+	float anchorOffX, anchorOffY, restX, restY, restZ;
 	int stepsTaken, stillSteps;
 	Hit hit;			// the blow that killed him
 	RdBody body;
@@ -325,6 +341,8 @@ struct Slot
 
 static Slot slots[RD_SLOTS];
 static Hit pending;
+static CPed *blastPed;		// who OnExplosion handled last, and when
+static uint32 blastFrame;
 static CPedRagdollRuntime::Stats stats;
 
 static Slot*
@@ -380,10 +398,12 @@ FindGround(Slot &slot)
 	CVector from(hips.x, hips.y, hips.z + 0.3f);
 	CColPoint point;
 	CEntity *entity;
-	if(CWorld::ProcessVerticalLine(from, from.z - 20.0f, point, entity, true, false, false, false, false, false, nil))
+	float feet = slot.ped->GetPosition().z - 1.04f;	// where the game says he rests
+	slot.groundZ = feet;
+	// standing, but the floor found is far below: he is on a boat, roof or object
+	if(CWorld::ProcessVerticalLine(from, from.z - 20.0f, point, entity, true, false, false, false, false, false, nil) &&
+	   (point.point.z > feet - 0.7f || !slot.ped->bIsStanding))
 		slot.groundZ = point.point.z;
-	else
-		slot.groundZ = slot.ped->GetPosition().z - 1.0f;
 }
 
 // read the animated skeleton (must be called right after it was updated)
@@ -462,8 +482,9 @@ Simulate(Slot &slot)
 {
 	float x = slot.ped->GetPosition().x;
 	float y = slot.ped->GetPosition().y;
+	float z = slot.ped->GetPosition().z;
 	if(slot.asleep){
-		if(Abs(x - slot.restX) < 0.2f && Abs(y - slot.restY) < 0.2f)
+		if(Abs(x - slot.restX) < 0.2f && Abs(y - slot.restY) < 0.2f && Abs(z - slot.restZ) < 0.3f)
 			return;
 		slot.asleep = false;	// something moved him
 		slot.stepsTaken = 0;
@@ -490,6 +511,7 @@ Simulate(Slot &slot)
 			slot.asleep = true;
 			slot.restX = x;
 			slot.restY = y;
+			slot.restZ = z;
 			slot.timeLeft = 0.0f;
 			break;
 		}
@@ -544,10 +566,14 @@ RecordHit(const Hit &hit)
 		slot->hit = hit;
 		return;
 	}
+	// rapid fire must not drag the body around: one push per short while
+	if(hit.cls != CPedRagdollImpact::HIT_EXPLOSION && hit.frame - slot->lastPush < 12)
+		return;
+	slot->lastPush = hit.frame;
 	slot->asleep = false;
 	slot->stepsTaken = 0;
 	slot->stillSteps = 0;
-	ApplyHit(slot->body, hit, 0.7f);
+	ApplyHit(slot->body, hit, 0.5f);
 }
 
 }	// namespace
@@ -559,7 +585,7 @@ CPedRagdollRuntime::Start(CPed *ped, int dieAnim)
 		return;
 
 	// keep the normal death in cars and water
-	if(ped->bInVehicle || ped->m_nPedState == PED_DRIVING || ped->m_nPedState == PED_ENTER_CAR ||
+	if(ped->bInVehicle || ped->m_attachedTo || ped->m_nPedState == PED_DRIVING || ped->m_nPedState == PED_ENTER_CAR ||
 	   ped->m_nPedState == PED_CARJACK || ped->m_nPedState == PED_EXIT_CAR ||
 	   dieAnim == ANIM_STD_DROWN || ped->bIsInWater || ped->bIsDrowning ||
 	   (dieAnim == ANIM_STD_NUM && ped->m_nPedState != PED_FALL)){
@@ -585,6 +611,7 @@ CPedRagdollRuntime::Start(CPed *ped, int dieAnim)
 	slot->captured = false;
 	slot->startFrame = frame;
 	slot->lastFrame = frame;
+	slot->lastPush = 0;
 	slot->hit.ped = nil;
 	if(IsRecent(pending, ped))
 		slot->hit = pending;
@@ -606,7 +633,8 @@ CPedRagdollRuntime::ApplyPose(CPed *ped)
 	Slot *slot = FindSlot(ped);
 	if(slot == nil)
 		return;
-	if(!ped->DyingOrDead() || ped->bIsInWater || ped->bInVehicle || !IsClumpSkinned(ped->GetClump())){
+	if(!ped->DyingOrDead() || ped->bIsInWater || ped->bInVehicle || ped->m_attachedTo ||
+	   !IsClumpSkinned(ped->GetClump())){
 		slot->ped = nil;
 		return;
 	}
@@ -626,6 +654,12 @@ CPedRagdollRuntime::ApplyPose(CPed *ped)
 	}else{
 		if(hier->numNodes != slot->skel.numNodes)
 			return;
+		// teleported (hospital, script): drop the ragdoll
+		CVector apart = ped->GetPosition() - slot->body.pos[RD_PELVIS];
+		if(Abs(apart.x) > 5.0f || Abs(apart.y) > 5.0f || Abs(apart.z) > 5.0f){
+			slot->ped = nil;
+			return;
+		}
 		if(slot->lastFrame != frame){
 			slot->lastFrame = frame;
 			Simulate(*slot);
@@ -673,12 +707,9 @@ CPedRagdollRuntime::OnDamage(CPed *victim, CEntity *source, eWeaponType method,
 	I::HitClass cls = ClassifyWeapon(method);
 	if(victim == nil || cls == I::HIT_NONE)
 		return;
-	// OnExplosion already stored the blast direction
-	if(cls == I::HIT_EXPLOSION){
-		Slot *s = FindSlot(victim);
-		if((IsRecent(pending, victim) && pending.cls == cls) || (s && !s->captured && s->hit.cls == cls))
-			return;
-	}
+	// OnExplosion has already handled this blast
+	if(cls == I::HIT_EXPLOSION && blastPed == victim && blastFrame == CTimer::GetFrameCounter())
+		return;
 
 	Hit hit;
 	hit.ped = victim;
@@ -736,6 +767,8 @@ CPedRagdollRuntime::OnExplosion(CPed *victim, const CVector &origin, float stren
 		hit.dir.z = 0.35f;
 		hit.dir = RdUnit(hit.dir);
 	}
+	blastPed = victim;
+	blastFrame = hit.frame;
 	RecordHit(hit);
 }
 
