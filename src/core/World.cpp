@@ -18,6 +18,7 @@
 #include "Pickups.h"
 #include "Population.h"
 #include "ProjectileInfo.h"
+#include "RagdollRuntime.h"
 #include "Record.h"
 #include "References.h"
 #include "Replay.h"
@@ -2239,6 +2240,7 @@ CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &position, floa
 						pPed->bIsStanding = false;
 						pPed->ApplyMoveForce(0.0, 0.0, 2.0f);
 						float fDamage = 250.0f * fDamageMultiplier;
+						CPedRagdollRuntime::OnExplosion(pPed, position, fDamageMultiplier);
 						pPed->InflictDamage(pCreator, WEAPONTYPE_EXPLOSION, fDamage,
 						                    PEDPIECE_TORSO, direction);
 						if(pPed->m_nPedState != PED_DIE)
