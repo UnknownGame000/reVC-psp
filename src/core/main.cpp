@@ -1,4 +1,5 @@
 #include "common.h"
+#include "ManualDriveby.h"
 #include <time.h>
 #include "rpmatfx.h"
 #include "rphanim.h"
@@ -1579,6 +1580,9 @@ Render2dStuff(void)
 #ifdef PSP
 	extern void pspCheatMenuDraw(void);
 	pspCheatMenuDraw();
+	extern void pspWeaponWheelDraw(void);
+	pspWeaponWheelDraw();
+	CManualDriveby::DrawCrosshair();
 #endif
 	POP_RENDERGROUP();
 }
