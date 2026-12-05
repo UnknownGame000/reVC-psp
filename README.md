@@ -1,4 +1,4 @@
-# GTA Vice City for PSP (reVC PSP) — V5.0
+# GTA Vice City for PSP (reVC PSP) — V5.5
 
 A native port of GTA Vice City to the Sony PSP: **PSP-2000, PSP-3000, PSP Go and PSP Street (E1000)**.
 
