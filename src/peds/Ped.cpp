@@ -6,6 +6,8 @@
 #include "RpAnimBlend.h"
 #include "Bones.h"
 #include "Ped.h"
+#include "RagdollRuntime.h"
+#include "Timer.h"
 #include "AnimBlendAssociation.h"
 #include "Fire.h"
 #include "DMAudio.h"
@@ -378,6 +380,7 @@ CPed::CPed(uint32 pedType) : m_pedIK(this)
 
 CPed::~CPed(void)
 {
+	CPedRagdollRuntime::Stop(this);
 #ifdef USE_CUTSCENE_SHADOW_FOR_PED
 	if ( m_pRTShadow ) delete m_pRTShadow;
 #endif
@@ -1752,6 +1755,7 @@ CPed::ProcessBuoyancy(void)
 void
 CPed::ProcessControl(void)
 {
+	CPedRagdollRuntime::Update(this, CTimer::GetTimeStepInSeconds());
 	CColPoint foundCol;
 	CEntity *foundEnt = nil;
 
@@ -5008,6 +5012,8 @@ CPed::PreRender(void)
 			}
 		}
 	}
+	// Apply ragdoll world-space matrices after normal HAnim updates/modifiers.
+	CPedRagdollRuntime::ApplyPose(this);
 }
 
 CVector vecTestTemp(-1.0f, -1.0f, -1.0f);
@@ -7044,6 +7050,9 @@ CPed::SetDie(AnimationId animId, float delta, float speed)
 	m_threatEntity = nil;
 	if (DyingOrDead())
 		return;
+
+	// Capture the animated pose before SetDie clears/blends animations.
+	CPedRagdollRuntime::Start(this, (int)animId);
 
 	CAnimBlendAssociation *dieAssoc = nil;
 	if (m_nPedState == PED_FALL || m_nPedState == PED_GETUP)

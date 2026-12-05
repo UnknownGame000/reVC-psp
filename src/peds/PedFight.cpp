@@ -14,6 +14,7 @@
 #include "Pad.h"
 #include "Particle.h"
 #include "Ped.h"
+#include "RagdollRuntime.h"
 #include "PlayerPed.h"
 #include "Stats.h"
 #include "TempColModels.h"
@@ -2673,6 +2674,9 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 
 		player->AnnoyPlayerPed(false);
 	}
+
+	// Ragdoll: record/apply the hit direction and strength (also moves corpses).
+	CPedRagdollRuntime::OnDamage(this, damagedBy, method, damage, (int)pedPiece, direction);
 
 	if (DyingOrDead())
 		return false;
