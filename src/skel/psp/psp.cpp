@@ -22,6 +22,7 @@
 #include <sys/types.h>
 
 #include "common.h"
+#include "ManualDriveby.h"
 #include "rwcore.h"
 #include "skeleton.h"
 #include "platform.h"
@@ -2302,6 +2303,9 @@ void CapturePad(RwInt32 padID)
 		b = 0;
 		pad.Lx = pad.Ly = 128;
 	}
+	// weapon wheel (D-pad Left + Right, or hold Select): it takes the input while open
+	extern uint32 pspWeaponWheelFilter(uint32 b, unsigned char *lx, unsigned char *ly);
+	b = pspWeaponWheelFilter(b, &pad.Lx, &pad.Ly);
 	if(pspTestHoldR) b |= PSP_CTRL_RTRIGGER;	// testing aid "sniper"
 	if(pspTestHoldRight) b |= PSP_CTRL_RIGHT;
 	if(pspTestHoldX && gGameState == GS_PLAYING_GAME && FindPlayerVehicle()) b |= PSP_CTRL_CROSS;	// testing aid "holdx": accelerate
@@ -2334,6 +2338,7 @@ void CapturePad(RwInt32 padID)
 		bool lHeld = !!(b & PSP_CTRL_LTRIGGER), rHeld = !!(b & PSP_CTRL_RTRIGGER);
 		if(inVehicle)
 			pspOrbitCam = false;
+		CManualDriveby::SetInput(false, 0.0f, 0.0f);
 		if(inVehicle){
 			// Vice City Stories layout. L only works together with the
 			// stick: L + left / right looks left / right, L + down looks
@@ -2349,6 +2354,18 @@ void CapturePad(RwInt32 padID)
 				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = !!(b & PSP_CTRL_CIRCLE);
 				st.mappedButtons[15] = lHeld;
 				st.mappedButtons[16] = rHeld;
+			}else if(lHeld && player && CManualDriveby::IsWeaponAllowed(player->GetWeapon()->m_eWeaponType)){
+				// manual drive-by: the stick points where the bullets go (L = aim);
+				// the camera still looks out of that side
+				CManualDriveby::SetInput(true, sx, sy);
+				pspStickOverride = 1;
+				float yaw = CManualDriveby::GetYaw();
+				if(yaw > 1.9f || yaw < -1.9f)
+					st.mappedButtons[15] = st.mappedButtons[16] = 1;	// behind
+				else if(yaw < -0.6f)
+					st.mappedButtons[15] = 1;
+				else if(yaw > 0.6f)
+					st.mappedButtons[16] = 1;
 			}else if(lHeld){
 				if(sy > 0.5f){
 					st.mappedButtons[15] = st.mappedButtons[16] = 1;	// look behind
