@@ -36,6 +36,7 @@
 #include "Sprite.h"
 #include "Pickups.h"
 #include "SaveBuf.h"
+#include "ManualDriveby.h"
 
 float fReloadAnimSampleFraction[5] = {  0.5f,  0.7f,  0.75f,  0.75f,  0.7f };
 float fSeaSparrowAimingAngle = 10.0f;
@@ -2559,11 +2560,18 @@ CWeapon::FireInstantHitFromCar(CVehicle *shooter, bool left, bool right)
 			target = source + info->m_fRange * shooter->GetRight();
 	}
 
+	// manual drive-by: shoot exactly where the stick points, small spread, no auto-aim
+	CVector manualDir;
+	bool manualAim = CManualDriveby::GetAimDirection(shooter, &manualDir);
+	if ( manualAim )
+		target = source + manualDir * info->m_fRange;
+
 	target += CVector(float(CGeneral::GetRandomNumber()&255)*0.01f-1.28f,
 						float(CGeneral::GetRandomNumber()&255)*0.01f-1.28f,
 						float(CGeneral::GetRandomNumber()&255)*0.01f-1.28f);
 
-	DoDriveByAutoAiming(FindPlayerPed(), shooter, &source, &target);
+	if ( !manualAim )
+		DoDriveByAutoAiming(FindPlayerPed(), shooter, &source, &target);
 
 	CEventList::RegisterEvent(EVENT_GUNSHOT, EVENT_ENTITY_PED, FindPlayerPed(), FindPlayerPed(), 1000);
 
