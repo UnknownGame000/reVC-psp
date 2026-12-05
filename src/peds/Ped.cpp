@@ -1631,6 +1631,11 @@ CPed::ClearAll(void)
 	m_pCollidingEntity = nil;
 }
 
+#ifdef PSP
+extern bool pspSwimming;	// PlayerPed.cpp
+bool PspSwimCheck(CPed *ped);
+#endif
+
 void
 CPed::ProcessBuoyancy(void)
 {
@@ -1638,6 +1643,15 @@ CPed::ProcessBuoyancy(void)
 	static uint32 nGenerateRaindrops = 0;
 	static uint32 nGenerateWaterCircles = 0;
 	CRGBA color;
+
+#ifdef PSP
+	// a swimming player does not sink or drown
+	if (PspSwimCheck(this)) {
+		bTouchingWater = true;
+		bIsInWater = true;
+		return;
+	}
+#endif
 
 	if (bInVehicle)
 		return;
@@ -2566,7 +2580,11 @@ CPed::ProcessControl(void)
 				CalculateNewOrientation();
 			}
 			UpdatePosition();
-			if (IsPedInControl() && !bIsStanding && !m_pDamageEntity) {
+			if (IsPedInControl() && !bIsStanding && !m_pDamageEntity
+#ifdef PSP
+				&& !(pspSwimming && IsPlayer())	// not falling
+#endif
+				) {
 				if (m_attachedTo) {
 					bIsInTheAir = false;
 				} else if (CheckIfInTheAir()) {

@@ -24,12 +24,323 @@
 #include "PedPlacement.h"
 #include "VarConsole.h"
 #include "SaveBuf.h"
+#ifdef PSP
+#include "AnimManager.h"
+#include "AnimBlendClumpData.h"
+#include "WaterLevel.h"
+#endif
 
 #define PAD_MOVE_TO_GAME_WORLD_MOVE 60.0f
 
 bool CPlayerPed::bDontAllowWeaponChange;
 #ifndef MASTER
 bool CPlayerPed::bDebugPlayerInfo;
+#endif
+
+#ifdef PSP
+// Over-the-shoulder free aim, inspired by ClassicAxis (_AG / gennariarmando).
+// Hold R, then press d-pad down. It lasts until R is released. Camera: Cam.cpp
+bool pspShoulderAim;
+
+static bool
+PspIsShoulderWeapon(eWeaponType weapon)
+{
+	return weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
+		weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5;
+}
+
+static void
+PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
+{
+	extern int pspFreeAimReq;
+	extern bool pspOrbitCam;
+	static bool previousMouseCam;
+
+	int32 camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+	PedState state = ped->GetPedState();
+	bool allowed = ped == FindPlayerPed() && pad && pad->GetTarget() && !pad->GetLookBehindForPed() &&
+		!ped->bInVehicle && !ped->m_attachedTo && !ped->bIsDucking && !ped->bIsInTheAir &&
+		(state == PED_NONE || state == PED_IDLE || state == PED_ATTACK || state == PED_AIM_GUN) &&
+		ped->m_nSelectedWepSlot == ped->m_currentWeapon && PspIsShoulderWeapon(ped->GetWeapon()->m_eWeaponType) &&
+		!TheCamera.m_WideScreenOn && !TheCamera.Using1stPersonWeaponMode() &&
+		(camMode == CCam::MODE_FOLLOWPED || camMode == CCam::MODE_SYPHON);
+
+	if (!pspShoulderAim) {
+		if (allowed && pspFreeAimReq) {
+			ped->ClearWeaponTarget();	// drop the lock-on
+			previousMouseCam = CCamera::m_bUseMouse3rdPerson;
+			CCamera::m_bUseMouse3rdPerson = true;	// shots and crosshair follow the screen
+			pspOrbitCam = false;
+			pspShoulderAim = true;
+		}
+	} else if (!allowed) {
+		pspShoulderAim = false;
+		CCamera::m_bUseMouse3rdPerson = previousMouseCam;
+		if (ped->GetPedState() == PED_AIM_GUN || ped->GetPedState() == PED_ATTACK)
+			ped->ClearPointGunAt();
+		else
+			ped->ClearAimFlag();
+	}
+}
+
+// Turn Tommy to the camera and point the gun where the crosshair is
+static void
+PspShoulderAimPed(CPlayerPed *ped)
+{
+	CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+	// the camera has not switched over yet on the first frame
+	if (cam.Mode != CCam::MODE_FOLLOWPED)
+		return;
+
+	float heading = CGeneral::LimitRadianAngle(Atan2(-cam.Front.x, cam.Front.y));
+	ped->m_fRotationCur = heading;
+	ped->m_fRotationDest = heading;
+	ped->SetHeading(heading);
+
+	ped->m_cachedCamSource = cam.Source;
+	ped->m_cachedCamFront = cam.Front;
+	ped->m_cachedCamUp = cam.Up;
+	ped->m_bFreeAimActive = true;
+	ped->SetLookFlag(heading, true, true);
+	ped->SetAimFlag(heading);
+	ped->SetLookTimer(INT32_MAX);
+	ped->m_fFPSMoveHeading = TheCamera.Find3rdPersonQuickAimPitch();
+	if (ped->GetPedState() != PED_ATTACK && ped->GetPedState() != PED_AIM_GUN)
+		ped->SetPointGunAt(nil);
+}
+#endif
+
+#ifdef PSP
+// ---- Swimming -------------------------------------------------------------
+// Needs a ped.ifp that has the swim_idle, swim_slow and swim_fast animations
+// in the game's anim folder. Without them the game behaves as before.
+// Nub: swim. Cross: swim fast. Square near a ledge or boat: climb out.
+
+#define PSP_SWIM_SPEED       0.040f	// units per time step
+#define PSP_SWIM_FAST_SPEED  0.080f
+#define PSP_SWIM_TURN        0.080f	// radians per time step
+#define PSP_SWIM_IDLE_DEPTH  0.35f	// Tommy's centre below the surface when still
+#define PSP_SWIM_MOVE_DEPTH  0.10f	// ... and when swimming
+#define PSP_SWIM_ID_FIRST    2000	// ids no other animation uses
+enum { PSP_SWIM_IDLE_ID = PSP_SWIM_ID_FIRST, PSP_SWIM_SLOW_ID, PSP_SWIM_FAST_ID };
+
+bool pspSwimming;		// also read by Ped.cpp and Cam.cpp
+static float pspWaterZ;
+static float pspShallowZ;
+static bool pspFoundShallow;
+
+static bool
+PspHaveSwimAnims(void)
+{
+#ifdef ANIM_COMPRESSION
+	return false;	// PSP-1000 build: not supported
+#else
+	CAnimBlock *block = CAnimManager::GetAnimationBlock("ped");
+	return block && block->isLoaded &&
+		CAnimManager::GetAnimation("swim_idle", block) &&
+		CAnimManager::GetAnimation("swim_slow", block) &&
+		CAnimManager::GetAnimation("swim_fast", block);
+#endif
+}
+
+// Called from CPed::ProcessBuoyancy: is the player in deep water?
+bool
+PspSwimCheck(CPed *ped)
+{
+	if (ped != FindPlayerPed())
+		return false;
+
+	bool wasSwimming = pspSwimming;
+	pspSwimming = false;
+	pspFoundShallow = false;
+
+	if (ped->bInVehicle || ped->m_attachedTo || ped->DyingOrDead() || ped->GetPedState() == PED_ARRESTED)
+		return false;
+
+	CVector pos = ped->GetPosition();
+	float level = 0.0f;
+	if (!CWaterLevel::GetWaterLevel(pos, &level, wasSwimming))
+		return false;
+	if (pos.z > level + (wasSwimming ? 0.5f : -0.1f))
+		return false;
+
+	// shallow water, or standing on a boat: walk as usual
+	CColPoint point;
+	CEntity *entity = nil;
+	float minDepth = wasSwimming ? 1.2f : 1.5f;
+	if (CWorld::ProcessVerticalLine(CVector(pos.x, pos.y, Max(pos.z, level - 0.1f)), level - minDepth,
+			point, entity, true, true, false, true, false, false, nil)) {
+		pspFoundShallow = true;
+		pspShallowZ = point.point.z;
+		return false;
+	}
+
+	if (!PspHaveSwimAnims())
+		return false;
+
+	pspWaterZ = level;
+	pspSwimming = true;
+	ped->bIsInTheAir = false;
+	ped->bIsLanding = false;
+	ped->bIsStanding = false;
+	return true;
+}
+
+static void
+PspFadeSwimAnims(CPed *ped, int keepId)
+{
+	for (int id = PSP_SWIM_IDLE_ID; id <= PSP_SWIM_FAST_ID; id++) {
+		CAnimBlendAssociation *assoc = RpAnimBlendClumpGetAssociation(ped->GetClump(), id);
+		if (assoc && id != keepId) {
+			assoc->blendDelta = -4.0f;
+			assoc->flags |= ASSOC_DELETEFADEDOUT;
+		}
+	}
+}
+
+static void
+PspPlaySwimAnim(CPed *ped, int id, const char *name)
+{
+	RpClump *clump = ped->GetClump();
+
+	// fade out jumping, falling, weapon animations
+	for (CAnimBlendAssociation *other = RpAnimBlendClumpGetFirstAssociation(clump, ASSOC_PARTIAL);
+		other; other = RpAnimBlendGetNextAssociation(other, ASSOC_PARTIAL)) {
+		if (other->animId < PSP_SWIM_ID_FIRST) {
+			other->blendDelta = -8.0f;
+			other->flags |= ASSOC_DELETEFADEDOUT;
+		}
+	}
+	PspFadeSwimAnims(ped, id);
+
+	CAnimBlendAssociation *assoc = RpAnimBlendClumpGetAssociation(clump, id);
+	if (assoc == nil) {
+		assoc = new CAnimBlendAssociation;
+		assoc->Init(clump, CAnimManager::GetAnimation(name, CAnimManager::GetAnimationBlock("ped")));
+		assoc->animId = id;
+		assoc->groupId = ASSOCGRP_STD;
+		assoc->flags = ASSOC_REPEAT | ASSOC_PARTIAL | ASSOC_HAS_TRANSLATION;
+		assoc->blendAmount = 0.0f;
+		assoc->Start(0.0f);
+		(*RPANIMBLENDCLUMPDATA(clump))->link.Prepend(&assoc->link);
+	}
+	assoc->flags &= ~ASSOC_DELETEFADEDOUT;
+	assoc->blendDelta = 4.0f;
+}
+
+// Called every frame after CPed::ProcessControl. True while swimming.
+static bool
+PspSwimControl(CPlayerPed *ped, CPad *pad)
+{
+	static bool active;
+	static int savedSlot;
+	static CPlayerPed *activePed;
+
+	// new game or load: forget the old player
+	if (activePed != ped) {
+		activePed = ped;
+		active = false;
+	}
+
+	bool climbed = false;
+
+	if (pspSwimming) {
+		if (!active) {
+			active = true;
+			ped->ClearAimFlag();
+			ped->ClearLookFlag();
+			ped->ClearWeaponTarget();
+			savedSlot = ped->m_currentWeapon;
+			ped->SetCurrentWeapon(0);	// put the weapon away
+		}
+
+		PedState state = ped->GetPedState();
+		if (state != PED_IDLE)
+			ped->SetPedState(PED_IDLE);
+		ped->SetMoveState(PEDMOVE_STILL);
+		ped->bIsInTheAir = false;
+		ped->bIsLanding = false;
+		ped->bIsStanding = false;
+		ped->m_fMoveSpeed = 0.0f;
+
+		float step = CTimer::GetTimeStep();
+		float leftRight = pad ? pad->GetPedWalkLeftRight() : 0.0f;
+		float upDown = pad ? pad->GetPedWalkUpDown() : 0.0f;
+		bool moving = Abs(leftRight) > 20.0f || Abs(upDown) > 20.0f;
+		float speed = 0.0f;
+		if (moving) {
+			float heading = CGeneral::LimitRadianAngle(
+				CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -leftRight, upDown) - TheCamera.Orientation);
+			float turn = CGeneral::LimitRadianAngle(heading - ped->m_fRotationCur);
+			ped->m_fRotationCur += Clamp(turn, -PSP_SWIM_TURN*step, PSP_SWIM_TURN*step);
+			speed = pad->GetSprint() ? PSP_SWIM_FAST_SPEED : PSP_SWIM_SPEED;
+		}
+		ped->m_fRotationDest = ped->m_fRotationCur;
+		ped->SetHeading(ped->m_fRotationCur);
+
+		CVector forward(-Sin(ped->m_fRotationCur), Cos(ped->m_fRotationCur), 0.0f);
+		float targetZ = pspWaterZ - (moving ? PSP_SWIM_MOVE_DEPTH : PSP_SWIM_IDLE_DEPTH);
+		ped->m_vecMoveSpeed.x = forward.x * speed;
+		ped->m_vecMoveSpeed.y = forward.y * speed;
+		ped->m_vecMoveSpeed.z = Clamp((targetZ - ped->GetPosition().z)*0.1f, -0.06f, 0.06f);
+		ped->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+
+		if (!moving)
+			PspPlaySwimAnim(ped, PSP_SWIM_IDLE_ID, "swim_idle");
+		else if (speed == PSP_SWIM_SPEED)
+			PspPlaySwimAnim(ped, PSP_SWIM_SLOW_ID, "swim_slow");
+		else
+			PspPlaySwimAnim(ped, PSP_SWIM_FAST_ID, "swim_fast");
+
+		// climb out: look for something flat to stand on just ahead
+		if (pad && pad->JumpJustDown()) {
+			CVector pos = ped->GetPosition();
+			for (float dist = 0.8f; dist <= 2.0f; dist += 0.6f) {
+				CVector ahead = pos + forward*dist;
+				CColPoint point;
+				CEntity *entity = nil;
+				if (!CWorld::ProcessVerticalLine(CVector(ahead.x, ahead.y, pspWaterZ + 2.5f), pspWaterZ - 0.5f,
+						point, entity, true, true, false, true, false, false, nil))
+					continue;
+				if (entity->IsVehicle() && !((CVehicle*)entity)->IsBoat())
+					continue;
+				if (point.normal.z < 0.7f || point.point.z < pspWaterZ - 0.2f)
+					continue;
+				float standZ = point.point.z + FEET_OFFSET;
+				if (!CWorld::GetIsLineOfSightClear(CVector(pos.x, pos.y, standZ), CVector(ahead.x, ahead.y, standZ),
+						true, false, false, false, false, false))
+					continue;
+				ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+				ped->Teleport(CVector(ahead.x, ahead.y, standZ));
+				pspSwimming = false;
+				climbed = true;
+				break;
+			}
+		}
+		if (!climbed)
+			return true;
+	}
+
+	if (!active)
+		return false;
+
+	// left the water
+	active = false;
+	PspFadeSwimAnims(ped, 0);
+	if (!ped->DyingOrDead() && !ped->bInVehicle) {
+		if (!climbed && pspFoundShallow) {
+			CVector pos = ped->GetPosition();
+			if (pos.z < pspShallowZ + FEET_OFFSET)
+				ped->Teleport(CVector(pos.x, pos.y, pspShallowZ + FEET_OFFSET));
+		}
+		ped->SetCurrentWeapon(savedSlot);
+		CAnimManager::BlendAnimation(ped->GetClump(), ped->m_animGroup, ANIM_STD_IDLE, 4.0f);
+		ped->SetMoveState(PEDMOVE_STILL);
+		ped->m_nStoredMoveState = PEDMOVE_STILL;
+	}
+	return false;
+}
+// ---------------------------------------------------------------------------
 #endif
 
 const uint32 CPlayerPed::nSaveStructSize =
@@ -905,7 +1216,11 @@ CPlayerPed::PlayerControl1stPersonRunAround(CPad *padUsed)
 		return;
 	}
 
+	#ifdef PSP
+	if (padUsed->GetSprint()) {	// sprint with every weapon
+#else
 	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && padUsed->GetSprint()) {
+#endif
 		m_nMoveState = PEDMOVE_SPRINT;
 	}
 	if (m_nPedState != PED_FIGHT)
@@ -1266,20 +1581,6 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 
 	if (!m_pFire) {
 		eWeaponType weapon = GetWeapon()->m_eWeaponType;
-#ifdef PSP
-		// free aim (R + down, like VCS): pistols and SMGs aim in first person
-		extern int pspFreeAimReq;
-		if (pspFreeAimReq && padUsed->GetTarget() && !m_attachedTo &&
-			(weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
-			 weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5)) {
-			ClearWeaponTarget();
-			TheCamera.SetNewPlayerWeaponMode(CCam::MODE_M16_1STPERSON, 0, 0);
-			m_fMoveSpeed = 0.0f;
-			CAnimManager::BlendAnimation(GetClump(), ASSOCGRP_STD, ANIM_STD_IDLE, 1000.0f);
-			SetPedState(PED_SNIPER_MODE);
-			return;
-		}
-#endif
 		if (weapon == WEAPONTYPE_ROCKETLAUNCHER || weapon == WEAPONTYPE_SNIPERRIFLE ||
 			weapon == WEAPONTYPE_LASERSCOPE || weapon == WEAPONTYPE_M4 ||
 			weapon == WEAPONTYPE_RUGER || weapon == WEAPONTYPE_M60 ||
@@ -1430,6 +1731,11 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 	}
 #endif
 
+#ifdef PSP
+	if (pspShoulderAim)
+		PspShoulderAimPed(this);
+#endif
+
 	if (padUsed->GetTarget() && m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT && !TheCamera.Using1stPersonWeaponMode() && weaponInfo->IsFlagSet(WEAPONFLAG_CANAIM)) {
 		if (m_pPointGunAt) {
 			// what??
@@ -1565,7 +1871,11 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 		return;
 	}
 
+	#ifdef PSP
+	if (padUsed->GetSprint()) {	// sprint with every weapon
+#else
 	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && padUsed->GetSprint()) {
+#endif
 		if (!m_pCurrentPhysSurface || (!m_pCurrentPhysSurface->bInfiniteMass || m_pCurrentPhysSurface->m_phy_flagA08))
 			m_nMoveState = PEDMOVE_SPRINT;
 	}
@@ -1679,6 +1989,11 @@ CPlayerPed::ProcessControl(void)
 {
 	// Mobile has some debug/abandoned cheat thing in here: "gbFrankenTommy"
 
+#ifdef PSP
+	if (this == FindPlayerPed())
+		PspUpdateShoulderAim(this, CPad::GetPad(0));
+#endif
+
 	if (m_nEvadeAmount != 0)
 		--m_nEvadeAmount;
 
@@ -1719,6 +2034,10 @@ CPlayerPed::ProcessControl(void)
 		return;
 
 	CPad *padUsed = GetPadFromPlayer(this);
+#ifdef PSP
+	if (this == FindPlayerPed() && PspSwimControl(this, padUsed))
+		return;
+#endif
 	m_pWanted->Update();
 	PruneReferences();
 
@@ -1821,6 +2140,13 @@ CPlayerPed::ProcessControl(void)
 					if (padUsed)
 						PlayerControlSniper(padUsed);
 
+#ifdef PSP
+				} else if (pspShoulderAim) {
+					// one nub: it aims, so Tommy stands still
+					m_fMoveSpeed = 0.0f;
+					SetMoveState(PEDMOVE_STILL);
+					SetRealMoveAnim();
+#endif
 				} else if (TheCamera.Cams[0].Using3rdPersonMouseCam()
 #ifdef FREE_CAM
 					&& !CCamera::bFreeCam
