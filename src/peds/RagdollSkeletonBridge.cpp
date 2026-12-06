@@ -18,13 +18,16 @@ static const int8 kRagdollPedNodes[CPedRagdollSkeletonBridge::PART_COUNT] = {
     PED_FOOTR,
     PED_LOWERLEGR,
     PED_LOWERLEGL,
-    PED_NECK
+    PED_NECK,
+    PED_FOREARML,
+    PED_FOREARMR
 };
 
 static const char *kRagdollPartNames[CPedRagdollSkeletonBridge::PART_COUNT] = {
     "torso", "head", "left upper arm", "right upper arm",
     "left hand", "right hand", "left thigh", "right thigh",
-    "left foot", "right foot", "right calf", "left calf", "neck"
+    "left foot", "right foot", "right calf", "left calf", "neck",
+    "left forearm", "right forearm"
 };
 
 bool

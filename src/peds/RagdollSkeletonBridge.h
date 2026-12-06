@@ -6,9 +6,9 @@
 
 class CPed;
 
-// Pose samples are copied from the game's current skinned hierarchy.
-// They are deliberately NOT fed into the physics solver yet: the PSP
-// RenderWare hierarchy's matrix space must be confirmed before simulation.
+// Pose samples are copied from the game's current skinned hierarchy (the
+// hierarchy matrices are world space) and seed the ragdoll particles.
+// v2: 15 joints, including both elbows.
 class CPedRagdollSkeletonBridge
 {
 public:
@@ -26,6 +26,8 @@ public:
         PART_RIGHT_CALF,
         PART_LEFT_CALF,
         PART_NECK,
+        PART_LEFT_FOREARM,   // elbow joints: arms now bend in two segments
+        PART_RIGHT_FOREARM,
         PART_COUNT
     };
 

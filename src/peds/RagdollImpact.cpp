@@ -4,16 +4,16 @@ namespace {
     // horizontal, vertical, hitBoost, tumble  (all m/s of velocity change)
     const CPedRagdollImpact::Profile kProfiles[CPedRagdollImpact::HIT_CLASS_COUNT] = {
         {  0.0f, 0.0f, 0.0f, 0.0f }, // HIT_NONE
-        {  1.6f, 0.4f, 1.2f, 0.0f }, // HIT_PISTOL
-        {  1.3f, 0.3f, 1.0f, 0.0f }, // HIT_SMG
-        {  5.0f, 1.2f, 2.0f, 0.8f }, // HIT_SHOTGUN
-        {  3.2f, 0.8f, 2.0f, 0.4f }, // HIT_RIFLE
-        {  6.5f, 1.5f, 3.0f, 0.8f }, // HIT_SNIPER
-        {  2.2f, 0.5f, 1.4f, 0.2f }, // HIT_HEAVY
+        {  3.2f, 0.8f, 2.4f, 0.0f }, // HIT_PISTOL   (bullets: 2x the first tuning)
+        {  2.6f, 0.6f, 2.0f, 0.0f }, // HIT_SMG
+        { 10.0f, 2.4f, 4.0f, 1.6f }, // HIT_SHOTGUN
+        {  6.4f, 1.6f, 4.0f, 0.8f }, // HIT_RIFLE
+        { 13.0f, 3.0f, 6.0f, 1.6f }, // HIT_SNIPER
+        {  4.4f, 1.0f, 2.8f, 0.4f }, // HIT_HEAVY
         {  1.4f, 0.3f, 1.5f, 0.0f }, // HIT_MELEE_LIGHT
         {  2.8f, 0.6f, 2.5f, 0.4f }, // HIT_MELEE_HEAVY
         {  7.5f, 5.0f, 3.0f, 3.0f }, // HIT_EXPLOSION
-        {  0.0f, 1.5f, 3.0f, 1.5f }, // HIT_VEHICLE (horizontal comes from car speed)
+        {  0.0f, 2.25f, 4.5f, 2.25f }, // HIT_VEHICLE (1.5x; horizontal comes from car speed)
         {  0.0f, 0.0f, 0.0f, 0.0f }  // HIT_FLAME
     };
 }
