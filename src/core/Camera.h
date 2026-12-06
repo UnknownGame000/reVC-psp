@@ -545,6 +545,11 @@ public:
 	static bool m_bUseMouse3rdPerson;
 #ifdef FREE_CAM
 	static bool bFreeCam;
+	// erorcun's SA / LCS style vehicle camera (Process_FollowCar_SA + LCS zoom
+	// distances) for cars, bikes, boats and helis, independent of the on-foot
+	// free camera. On by default on the PSP port (cheat menu toggles it).
+	static bool bSAVehicleCam;
+	static bool UseSAVehicleCam(void) { return bFreeCam || bSAVehicleCam; }
 #endif
 
 	// High level and misc

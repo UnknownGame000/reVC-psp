@@ -39,6 +39,11 @@ extern float fCloseNearClipLimit;
 #ifdef FREE_CAM
 bool CCamera::bFreeCam = false;
 #ifdef PSP
+bool CCamera::bSAVehicleCam = true;
+#else
+bool CCamera::bSAVehicleCam = false;
+#endif
+#ifdef PSP
 extern bool pspOrbitCam;
 #endif
 int nPreviousMode = -1;
@@ -233,7 +238,7 @@ CCam::Process(void)
 		break;
 	case MODE_CAM_ON_A_STRING:
 #ifdef FREE_CAM
-		if(CCamera::bFreeCam && !CVehicle::bCheat5)
+		if(CCamera::UseSAVehicleCam() && !CVehicle::bCheat5)
 			Process_FollowCar_SA(CameraTarget, TargetOrientation, SpeedVar, TargetSpeedVar);
 		else
 #endif
@@ -244,7 +249,7 @@ CCam::Process(void)
 //	case MODE_CHRIS:
 	case MODE_BEHINDBOAT:
 #ifdef FREE_CAM
-		if (CCamera::bFreeCam)
+		if (CCamera::UseSAVehicleCam())
 			Process_FollowCar_SA(CameraTarget, TargetOrientation, SpeedVar, TargetSpeedVar);
 		else
 #endif
