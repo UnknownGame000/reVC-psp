@@ -44,7 +44,7 @@ static uint32 oldButtons;
 static char message[64];
 static uint32 messageTime;
 
-enum { CM_HEALTH, CM_WANTED, CM_WEAPONS, CM_CAR, CM_MONEY, CM_CLOSE, CM_NUM_ITEMS, CM_FXTEST = 100, CM_SHOT, CM_CRASHTEST };
+enum { CM_HEALTH, CM_WANTED, CM_WEAPONS, CM_CAR, CM_MONEY, CM_CAMERA, CM_CLOSE, CM_NUM_ITEMS, CM_FXTEST = 100, CM_SHOT, CM_CRASHTEST };
 
 // black squares hunt: each mode turns one thing off or tries one fix
 static const char *fxTestNames[] = {
@@ -243,6 +243,10 @@ apply(void)
 		menuOpen = false;
 		break;
 	}
+	case CM_CAMERA:
+		CCamera::bSAVehicleCam = !CCamera::bSAVehicleCam;
+		showMessage(CCamera::bSAVehicleCam ? "Vehicle camera: SA / LCS style" : "Vehicle camera: original VC");
+		break;
 	case CM_CLOSE:
 		menuOpen = false;
 		break;
@@ -276,6 +280,7 @@ pspCheatMenuInput(uint32 b)
 	if(dir){
 		if(sel == CM_WEAPONS) weaponSet = (weaponSet + 3 + dir) % 3;
 		if(sel == CM_CAR) carSel = (carSel + NUM_CARS + dir) % NUM_CARS;
+		if(sel == CM_CAMERA) apply();
 		if(sel == CM_FXTEST){
 			int m = (rw::psp::fxTest + NUM_FXTEST + dir) % NUM_FXTEST;
 			rw::psp::fxTest = m;
@@ -386,7 +391,7 @@ pspCheatMenuDraw(void)
 		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
 		CSprite2d::DrawRect(CRect(x - SCREEN_SCALE_X(10.0f), y - SCREEN_SCALE_Y(10.0f),
-			x + SCREEN_SCALE_X(300.0f), y + lh*7.2f), CRGBA(0, 0, 0, 170));
+			x + SCREEN_SCALE_X(300.0f), y + lh*8.2f), CRGBA(0, 0, 0, 170));
 		printLine(x, y, "CHEATS", CRGBA(230, 20, 20, 255));
 		y += lh*1.3f;
 		char line[96];
@@ -398,6 +403,7 @@ pspCheatMenuDraw(void)
 			case CM_WEAPONS: sprintf(line, "Weapons: %s", weaponSetNames[weaponSet]); break;
 			case CM_CAR: sprintf(line, "Spawn car %d/%d: %s", carSel + 1, NUM_CARS, cars[carSel].name); break;
 			case CM_MONEY: strcpy(line, "Money + $200,000"); break;
+			case CM_CAMERA: sprintf(line, "Vehicle camera: %s", CCamera::bSAVehicleCam ? "SA / LCS style" : "original VC"); break;
 			case CM_FXTEST: sprintf(line, "Squares test: %s", fxTestNames[rw::psp::fxTest]); break;
 			case CM_SHOT: strcpy(line, "Take screenshot"); break;
 			case CM_CLOSE: strcpy(line, "Close"); break;
