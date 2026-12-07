@@ -54,7 +54,12 @@ public:
 	float m_fZDistance;
 	float m_fScale;
 	RwTexture *m_pTexture;
-	CCutsceneShadow *m_pCutsceneShadow;
+	// The pointer slot is shared: regular cutscene shadows store a shadow camera,
+	// while the PSP projected-silhouette path stores the character being cast.
+	union {
+		CCutsceneShadow *m_pCutsceneShadow;
+		CEntity *m_pProjectedCaster;
+	};
 	int16 m_nIntensity;
 	uint8 m_ShadowType;
 	uint8 m_nRed;
@@ -65,6 +70,7 @@ public:
 		uint8 bDrawOnWater      : 1;
 		uint8 bRendered         : 1;
 		uint8 bDrawOnBuildings  : 1;
+		uint8 bProjected3D      : 1;
 	} m_nFlags;
 	
 
