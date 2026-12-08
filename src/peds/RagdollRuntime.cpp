@@ -373,6 +373,20 @@ CPedRagdollRuntime::Start(CPed *ped, int dieAnim)
         ++stats.refused; return;
     }
 
+    // Joint limits + limb collision. Body size scales the collision radii.
+    {
+        float height = pose[1].z - (pose[8].z < pose[9].z ? pose[8].z : pose[9].z);
+        float scale = height / 1.7f;
+        if (scale < 0.8f) scale = 0.8f;
+        if (scale > 1.25f) scale = 1.25f;
+        const CVector &fwd = ped->GetForward();
+        V3 facing = MakeV3(fwd.x, fwd.y, 0.0f);
+        slot->physics.SetupBody(kRagdollHinges, RAGDOLL_HINGE_COUNT,
+                                kRagdollBalls, RAGDOLL_BALL_COUNT,
+                                kRagdollCapsules, RAGDOLL_CAPSULE_COUNT,
+                                kRagdollPairs, RAGDOLL_PAIR_COUNT, facing, scale);
+    }
+
     // Ground: lowest foot as the fallback, then real collision samples.
     {
         float lowest = pose[8].z < pose[9].z ? pose[8].z : pose[9].z;
@@ -573,10 +587,12 @@ CPedRagdollRuntime::OnDamage(CPed *victim, CEntity *source, eWeaponType method,
             if (sp > 0.001f) {
                 dir = MakeV3(sx / sp, sy / sp, 0.0f);
                 haveDir = true;
-                // vehicle hits are 1.5x stronger than the first tuning
-                speedOverride = sp * 50.0f * 0.9f * 1.5f;
-                if (speedOverride < 3.75f) speedOverride = 3.75f;
-                if (speedOverride > 37.5f) speedOverride = 37.5f;
+                // original car-speed transfer (0.9 x speed, 2.5..25 m/s), then scaled
+                // once by the vehicle impact factor (RagdollImpact.h, 0.5 = half)
+                speedOverride = sp * 50.0f * 0.9f;
+                if (speedOverride < 2.5f) speedOverride = 2.5f;
+                if (speedOverride > 25.0f) speedOverride = 25.0f;
+                speedOverride *= I::VehicleImpactScale();
             }
         }
         if (!haveDir) {

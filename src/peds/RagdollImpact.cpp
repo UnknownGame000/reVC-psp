@@ -6,14 +6,14 @@ namespace {
         {  0.0f, 0.0f, 0.0f, 0.0f }, // HIT_NONE
         {  3.2f, 0.8f, 2.4f, 0.0f }, // HIT_PISTOL   (bullets: 2x the first tuning)
         {  2.6f, 0.6f, 2.0f, 0.0f }, // HIT_SMG
-        { 10.0f, 2.4f, 4.0f, 1.6f }, // HIT_SHOTGUN
+        { 13.5f, 3.0f, 5.0f, 1.8f }, // HIT_SHOTGUN (retuned for the stiffer limited body)
         {  6.4f, 1.6f, 4.0f, 0.8f }, // HIT_RIFLE
-        { 13.0f, 3.0f, 6.0f, 1.6f }, // HIT_SNIPER
+        { 17.0f, 3.6f, 7.0f, 1.8f }, // HIT_SNIPER
         {  4.4f, 1.0f, 2.8f, 0.4f }, // HIT_HEAVY
         {  1.4f, 0.3f, 1.5f, 0.0f }, // HIT_MELEE_LIGHT
         {  2.8f, 0.6f, 2.5f, 0.4f }, // HIT_MELEE_HEAVY
-        {  7.5f, 5.0f, 3.0f, 3.0f }, // HIT_EXPLOSION
-        {  0.0f, 2.25f, 4.5f, 2.25f }, // HIT_VEHICLE (1.5x; horizontal comes from car speed)
+        { 12.5f, 7.5f, 4.0f, 3.5f }, // HIT_EXPLOSION (retuned: limits absorb energy)
+        {  0.0f, 1.5f, 3.0f, 1.5f }, // HIT_VEHICLE original values (horizontal comes from car speed); scaled by VehicleImpactScale()
         {  0.0f, 0.0f, 0.0f, 0.0f }  // HIT_FLAME
     };
 }
@@ -30,7 +30,9 @@ float
 CPedRagdollImpact::Scale(HitClass cls, float damage, float strength01)
 {
     float s = 1.0f;
-    if (cls == HIT_EXPLOSION || cls == HIT_VEHICLE) {
+    if (cls == HIT_VEHICLE) {
+        s = VehicleImpactScale();
+    } else if (cls == HIT_EXPLOSION) {
         s = strength01;
         if (s < 0.25f) s = 0.25f; // even the edge of a blast should move a body
         if (s > 1.0f) s = 1.0f;

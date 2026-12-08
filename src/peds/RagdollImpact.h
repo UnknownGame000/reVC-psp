@@ -30,6 +30,9 @@ public:
         float tumble;     // m/s sideways on hands/feet (spin)
     };
 
+    // Vehicle hits = ORIGINAL strength x this factor (0.5 = half). Change here to tune.
+    static float VehicleImpactScale(void) { return 0.5f; }
+
     static const Profile &GetProfile(HitClass cls);
 
     // damage is only used to scale gunfire a little (clamped); explosion
