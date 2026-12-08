@@ -10,6 +10,9 @@
 #include "Bike.h"
 #include "Ped.h"
 #include "PedModelInfo.h"
+#include "rphanim.h"
+#include "rpskin.h"
+#include "rpworld.h"
 #include "PlayerPed.h"
 #include "World.h"
 #include "Weather.h"
@@ -124,7 +127,17 @@ BuildPspPedShadowFrame(CPed *ped, PspPedShadowFrame &frame)
 		frame.minU = Min(frame.minU, u); frame.maxU = Max(frame.maxU, u);
 		frame.minV = Min(frame.minV, v); frame.maxV = Max(frame.maxV, v);
 	}
-	return frame.maxU - frame.minU > 0.05f && frame.maxV - frame.minV > 0.05f;
+	if (frame.maxU - frame.minU <= 0.05f || frame.maxV - frame.minV <= 0.05f)
+		return false;
+	// Joint centres sit inside the rendered mesh. Expand the sampling window so
+	// shoulders, sleeves, torso width and shoes are not clipped by the mask.
+	float centerU = (frame.minU + frame.maxU) * 0.5f;
+	float centerV = (frame.minV + frame.maxV) * 0.5f;
+	float halfU = (frame.maxU - frame.minU) * 0.72f;
+	float halfV = (frame.maxV - frame.minV) * 0.56f;
+	frame.minU = centerU - halfU; frame.maxU = centerU + halfU;
+	frame.minV = centerV - halfV; frame.maxV = centerV + halfV;
+	return true;
 }
 
 static void
@@ -154,6 +167,109 @@ PspShadowDrawBone(RwUInt32 *pixels, float ax, float ay, float bx, float by, floa
 	}
 }
 
+static CVector
+PspShadowTransformPoint(const CVector &v, const RwMatrix &m)
+{
+	return CVector(
+		v.x*m.right.x + v.y*m.up.x + v.z*m.at.x + m.pos.x,
+		v.x*m.right.y + v.y*m.up.y + v.z*m.at.y + m.pos.y,
+		v.x*m.right.z + v.y*m.up.z + v.z*m.at.z + m.pos.z);
+}
+
+static void
+PspShadowRasterizeTriangle(RwUInt32 *pixels, const CVector &a, const CVector &b, const CVector &c,
+	const PspPedShadowFrame &frame, float scale, float centerU, float centerV)
+{
+	float ax = 32.0f + (DotProduct(a, frame.right)-centerU)*scale;
+	float ay = 32.0f - (DotProduct(a, frame.up)-centerV)*scale;
+	float bx = 32.0f + (DotProduct(b, frame.right)-centerU)*scale;
+	float by = 32.0f - (DotProduct(b, frame.up)-centerV)*scale;
+	float cx = 32.0f + (DotProduct(c, frame.right)-centerU)*scale;
+	float cy = 32.0f - (DotProduct(c, frame.up)-centerV)*scale;
+	float area = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
+	if (Abs(area) < 0.0001f) return;
+	int minX = Clamp((int)Floor(Min(ax, Min(bx, cx))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
+	int maxX = Clamp((int)Ceil (Max(ax, Max(bx, cx))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
+	int minY = Clamp((int)Floor(Min(ay, Min(by, cy))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
+	int maxY = Clamp((int)Ceil (Max(ay, Max(by, cy))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
+	for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
+		float px = x + 0.5f, py = y + 0.5f;
+		float w0 = ((bx-px)*(cy-py) - (by-py)*(cx-px)) / area;
+		float w1 = ((cx-px)*(ay-py) - (cy-py)*(ax-px)) / area;
+		float w2 = 1.0f - w0 - w1;
+		if (w0 >= -0.001f && w1 >= -0.001f && w2 >= -0.001f) {
+			RwUInt32 &pixel = pixels[x + y*PSP_PED_SHADOW_TEX_SIZE];
+			pixel = 224u << 24;
+		}
+	}
+}
+
+struct PspPedMeshShadowContext
+{
+	RwUInt32 *pixels;
+	PspPedShadowFrame *frame;
+	float scale, centerU, centerV;
+};
+
+static RpAtomic *
+PspShadowRasterizeSkinnedAtomic(RpAtomic *atomic, void *data)
+{
+	PspPedMeshShadowContext *ctx = (PspPedMeshShadowContext*)data;
+	RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+	if (geometry == nil || RpGeometryGetNumVertices(geometry) <= 0 || RpGeometryGetNumTriangles(geometry) <= 0)
+		return atomic;
+	RwV3d *source = RpMorphTargetGetVertices(RpGeometryGetMorphTarget(geometry, 0));
+	RpTriangle *triangles = RpGeometryGetTriangles(geometry);
+	int numVertices = RpGeometryGetNumVertices(geometry);
+	if (source == nil || triangles == nil) return atomic;
+
+	RpSkin *skin = RpSkinGeometryGetSkin(geometry);
+	RpHAnimHierarchy *hier = skin ? RpSkinAtomicGetHAnimHierarchy(atomic) : nil;
+	RwMatrix skinMatrices[256];
+	int numBones = skin ? (int)Min((int)RpSkinGetNumBones(skin), 256) : 0;
+	bool worldSpace = false;
+	if (skin && hier) {
+		RwMatrix *animated = RpHAnimHierarchyGetMatrixArray(hier);
+		const RwMatrix *inverse = RpSkinGetSkinToBoneMatrices(skin);
+		numBones = Min(numBones, (int)hier->numNodes);
+		worldSpace = (RpHAnimHierarchyGetFlags(hier) & rpHANIMHIERARCHYLOCALSPACEMATRICES) == 0;
+		for (int i = 0; i < numBones; i++) RwMatrixMultiply(&skinMatrices[i], &inverse[i], &animated[i]);
+	}
+	RwMatrix *atomicMatrix = RwFrameGetLTM(RpAtomicGetFrame(atomic));
+	const RwMatrixWeights *weights = skin ? RpSkinGetVertexBoneWeights(skin) : nil;
+	const RwUInt32 *indices = skin ? RpSkinGetVertexBoneIndices(skin) : nil;
+
+	// Transform source vertices with the same four-influence skinning data used by
+	// the PSP renderer, then rasterize the actual geometry triangles into the mask.
+	// Per-triangle vertex transforms keep memory use bounded on PSP.
+	for (int t = 0; t < RpGeometryGetNumTriangles(geometry); t++) {
+		CVector out[3];
+		bool valid = true;
+		for (int k = 0; k < 3; k++) {
+			int vi = triangles[t].v[k];
+			if (vi < 0 || vi >= numVertices) { valid = false; break; }
+			CVector base(source[vi].x, source[vi].y, source[vi].z);
+			if (skin && hier && numBones > 0 && weights && indices) {
+				CVector blended(0.0f, 0.0f, 0.0f);
+				const RwMatrixWeights &w = weights[vi];
+				const float ws[4] = { w.w0, w.w1, w.w2, w.w3 };
+				for (int j = 0; j < 4; j++) {
+					int bone = (int)indices[vi*4+j];
+					if (ws[j] <= 0.0f || bone < 0 || bone >= numBones) continue;
+					CVector q = PspShadowTransformPoint(base, skinMatrices[bone]);
+					blended += q * ws[j];
+				}
+				out[k] = worldSpace ? blended : PspShadowTransformPoint(blended, *atomicMatrix);
+			} else {
+				out[k] = PspShadowTransformPoint(base, *atomicMatrix);
+			}
+		}
+		if (valid) PspShadowRasterizeTriangle(ctx->pixels, out[0], out[1], out[2], *ctx->frame,
+			ctx->scale, ctx->centerU, ctx->centerV);
+	}
+	return atomic;
+}
+
 static RwTexture *
 CreatePspAnimatedPedShadowTexture(CPed *ped, PspPedShadowFrame &frame)
 {
@@ -165,44 +281,23 @@ CreatePspAnimatedPedShadowTexture(CPed *ped, PspPedShadowFrame &frame)
 	if (pixels == nil) { RwRasterDestroy(raster); return nil; }
 	for (int i = 0; i < PSP_PED_SHADOW_TEX_SIZE*PSP_PED_SHADOW_TEX_SIZE; i++) pixels[i] = 0;
 
-	// Uniform scale preserves the body's proportions. Padding keeps hands/feet inside the mask.
+	// Keep a uniform world-to-mask scale so the projected mesh retains its real proportions.
 	float spanU = frame.maxU-frame.minU, spanV = frame.maxV-frame.minV;
 	float scale = 54.0f / Max(spanU, spanV);
-	float centerU = (frame.minU+frame.maxU)*0.5f;
-	float centerV = (frame.minV+frame.maxV)*0.5f;
-	float u[PED_NODE_MAX], v[PED_NODE_MAX];
-	for (int n = 0; n < PED_NODE_MAX; n++) {
-		u[n] = v[n] = 32.0f;
-		if (frame.valid[n]) {
-			u[n] = 32.0f + (DotProduct(frame.points[n], frame.right)-centerU)*scale;
-			v[n] = 32.0f - (DotProduct(frame.points[n], frame.up)-centerV)*scale;
-		}
+	PspPedMeshShadowContext context;
+	context.pixels = pixels;
+	context.frame = &frame;
+	context.scale = scale;
+	context.centerU = (frame.minU+frame.maxU)*0.5f;
+	context.centerV = (frame.minV+frame.maxV)*0.5f;
+	RpClumpForAllAtomics(ped->GetClump(), PspShadowRasterizeSkinnedAtomic, &context);
+
+	// A tiny soft expansion hides subpixel cracks between adjacent mesh triangles.
+	for (int y = 1; y < PSP_PED_SHADOW_TEX_SIZE-1; y++) for (int x = 1; x < PSP_PED_SHADOW_TEX_SIZE-1; x++) {
+		int i = x + y*PSP_PED_SHADOW_TEX_SIZE;
+		if (pixels[i] == 0 && (pixels[i-1] || pixels[i+1] || pixels[i-PSP_PED_SHADOW_TEX_SIZE] || pixels[i+PSP_PED_SHADOW_TEX_SIZE]))
+			pixels[i] = 112u << 24;
 	}
-#define PSP_BONE(a,b,r) if (frame.valid[a] && frame.valid[b]) PspShadowDrawBone(pixels,u[a],v[a],u[b],v[b],r)
-	// Bone radii scale with the measured skeleton width, avoiding the previous
-	// oversized head/torso and overly thin limb appearance.
-	float r = Clamp(spanU*scale*0.055f, 1.5f, 3.2f);
-	PSP_BONE(PED_MID, PED_NECK, r*1.45f);
-	PSP_BONE(PED_NECK, PED_HEAD, r*1.8f);
-	PSP_BONE(PED_NECK, PED_CLAVICLEL, r*1.15f);
-	PSP_BONE(PED_CLAVICLEL, PED_UPPERARML, r);
-	PSP_BONE(PED_UPPERARML, PED_FOREARML, r*0.78f);
-	PSP_BONE(PED_FOREARML, PED_HANDL, r*0.68f);
-	PSP_BONE(PED_NECK, PED_CLAVICLER, r*1.15f);
-	PSP_BONE(PED_CLAVICLER, PED_UPPERARMR, r);
-	PSP_BONE(PED_UPPERARMR, PED_FOREARMR, r*0.78f);
-	PSP_BONE(PED_FOREARMR, PED_HANDR, r*0.68f);
-	PSP_BONE(PED_MID, PED_UPPERLEGL, r*1.25f);
-	PSP_BONE(PED_UPPERLEGL, PED_LOWERLEGL, r*0.92f);
-	PSP_BONE(PED_LOWERLEGL, PED_FOOTL, r*0.72f);
-	PSP_BONE(PED_MID, PED_UPPERLEGR, r*1.25f);
-	PSP_BONE(PED_UPPERLEGR, PED_LOWERLEGR, r*0.92f);
-	PSP_BONE(PED_LOWERLEGR, PED_FOOTR, r*0.72f);
-#undef PSP_BONE
-	// Fill the head with a round cap and widen the torso using the real shoulder/hip span.
-	if (frame.valid[PED_HEAD]) PspShadowDrawDisc(pixels,u[PED_HEAD],v[PED_HEAD],r*2.0f);
-	if (frame.valid[PED_CLAVICLEL] && frame.valid[PED_CLAVICLER])
-		PspShadowDrawBone(pixels,u[PED_CLAVICLEL],v[PED_CLAVICLEL],u[PED_CLAVICLER],v[PED_CLAVICLER],r*1.25f);
 	RwRasterUnlock(raster);
 	RwTexture *texture = RwTextureCreate(raster);
 	if (texture == nil) { RwRasterDestroy(raster); return nil; }
@@ -1156,7 +1251,7 @@ StorePspProjectedPedShadow(CEntity *pPedObject, int16 intensity)
 	float halfWidth = Max(0.22f, spanU*0.58f + 0.12f);
 	float halfHeight = Max(0.28f, spanV*0.58f + 0.12f);
 	float sunHeight = Max(frame.at.z * -1.0f, 0.12f);
-	float maxDepth = Min(12.0f, Max(4.0f, (spanV*0.65f + 2.0f) / sunHeight));
+	float maxDepth = Min(6.0f, Max(2.5f, (spanV*0.35f + 0.8f) / sunHeight));
 	float extent = Clamp(maxDepth + halfWidth + halfHeight, 4.0f, 15.0f);
 	CVector shadowPos = pPedObject->GetPosition();
 	int16 slot = CShadows::ShadowsStoredToBeRendered;
