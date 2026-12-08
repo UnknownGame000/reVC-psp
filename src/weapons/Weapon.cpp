@@ -2562,7 +2562,7 @@ CWeapon::FireInstantHitFromCar(CVehicle *shooter, bool left, bool right)
 
 	// manual drive-by: shoot exactly where the stick points, small spread, no auto-aim
 	CVector manualDir;
-	bool manualAim = CManualDriveby::GetAimDirection(shooter, &manualDir);
+	bool manualAim = CManualDriveby::GetAimDirection(shooter, source, &manualDir);
 	if ( manualAim )
 		target = source + manualDir * info->m_fRange;
 

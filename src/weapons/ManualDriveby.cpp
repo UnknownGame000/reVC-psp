@@ -5,13 +5,12 @@
 #include "World.h"
 #include "Sprite.h"
 #include "Sprite2d.h"
+#include "Camera.h"
 #include "WeaponType.h"
 #include <math.h>
 
 namespace {
 	bool aimHeld;
-	float yaw = 1.5707963f;		// start looking out of the right window
-	const float kDeadzone = 0.35f;
 	const float kForwardZone = 0.52f;	// ~30 degrees: counts as "forward" for bikes
 	const float kPi = 3.14159265f;
 
@@ -46,27 +45,44 @@ CManualDriveby::FireDelay(int weaponType)
 }
 
 void
-CManualDriveby::SetInput(bool held, float sx, float sy)
+CManualDriveby::SetInput(bool held)
 {
 	aimHeld = held;
-	if(held && sx*sx + sy*sy > kDeadzone*kDeadzone){
-		// stick up = forward, right = right window, down = behind
-		yaw = atan2f(sx, -sy);
-	}
 }
 
 bool
 CManualDriveby::IsAiming(void)
 {
 	CPlayerPed *p = FindPlayerPed();
-	return aimHeld && p && p->InVehicle() && p->m_pMyVehicle && p->m_pMyVehicle->pDriver == p &&
-		IsWeaponAllowed(p->GetWeapon()->m_eWeaponType);
+	// manual aim needs the SA style camera (the stick orbits it)
+	return aimHeld && CCamera::UseSAVehicleCam() && p && p->InVehicle() && p->m_pMyVehicle &&
+		p->m_pMyVehicle->pDriver == p && IsWeaponAllowed(p->GetWeapon()->m_eWeaponType);
+}
+
+namespace {
+	// the crosshair ray: from the camera, straight along where it looks
+	bool CameraRay(CVector *origin, CVector *dir)
+	{
+		CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+		CVector d = cam.Front;
+		if(d.MagnitudeSqr() < 0.0001f)
+			return false;
+		d.Normalise();
+		*origin = cam.Source;
+		*dir = d;
+		return true;
+	}
+	const float kAimDistance = 40.0f;	// metres: where the shot converges on the crosshair
 }
 
 float
 CManualDriveby::GetYaw(void)
 {
-	return yaw;
+	CVehicle *veh = FindPlayerVehicle();
+	CVector o, d;
+	if(veh == nil || !CameraRay(&o, &d))
+		return 1.5707963f;
+	return atan2f(DotProduct(d, veh->GetRight()), DotProduct(d, veh->GetForward()));
 }
 
 void
@@ -74,6 +90,7 @@ CManualDriveby::GetSides(bool *left, bool *right)
 {
 	// a car driver can only lean out of a side window: forward counts as right
 	// (bikes see both false = their forward animation)
+	float yaw = GetYaw();
 	CPlayerPed *p = FindPlayerPed();
 	bool bike = p && p->m_pMyVehicle && p->m_pMyVehicle->IsBike();
 	if(bike){
@@ -88,25 +105,28 @@ CManualDriveby::GetSides(bool *left, bool *right)
 }
 
 bool
-CManualDriveby::GetAimDirection(CVehicle *vehicle, CVector *dir)
+CManualDriveby::GetAimDirection(CVehicle *vehicle, const CVector &source, CVector *dir)
 {
-	if(vehicle == nil || vehicle != FindPlayerVehicle() || !IsAiming())
+	CVector o, d;
+	if(vehicle == nil || vehicle != FindPlayerVehicle() || !IsAiming() || !CameraRay(&o, &d))
 		return false;
-	CVector d = vehicle->GetRight() * sinf(yaw) + vehicle->GetForward() * cosf(yaw);
-	d.z += 0.03f;	// shots from the window carry slightly upward
-	d.Normalise();
-	*dir = d;
+	CVector aimPoint = o + d * kAimDistance;
+	CVector v = aimPoint - source;
+	if(v.MagnitudeSqr() < 0.01f)
+		return false;
+	v.Normalise();
+	*dir = v;
 	return true;
 }
 
 void
 CManualDriveby::DrawCrosshair(void)
 {
-	CVector dir;
+	CVector o, d, dummy;
 	CVehicle *veh = FindPlayerVehicle();
-	if(!GetAimDirection(veh, &dir))
+	if(veh == nil || !IsAiming() || !CameraRay(&o, &d))
 		return;
-	CVector world = veh->GetPosition() + CVector(0.0f, 0.0f, 0.9f) + dir * 35.0f;
+	CVector world = o + d * kAimDistance;
 	RwV3d out;
 	float w, h;
 	if(!CSprite::CalcScreenCoors(world, &out, &w, &h, true))

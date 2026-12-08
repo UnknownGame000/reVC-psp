@@ -4,11 +4,13 @@
 class CVehicle;
 class CVector;
 
-// Manual drive-by (rebuilt from the CLEO mod "Manual Driveby"): while driving,
-// hold the aim button (PSP: L) and point the analog stick where you want to
-// shoot. Bullets fly exactly that way (no auto-aim) and a crosshair shows it.
-// Handguns, shotguns, SMGs, rifles, M60 and minigun can be used, each with its
-// own fire delay (the mod's FIREDELAY values).
+// Manual drive-by (rebuilt from the CLEO mod "Manual Driveby"): while driving
+// with a drive-by weapon, hold the aim button (PSP: L). The analog stick then
+// swings the vehicle camera freely around the car (SA style camera) and the
+// bullets fly where the camera looks (crosshair in the middle of the screen),
+// exactly like the PC mod where the mouse turns the camera and you shoot at the
+// crosshair. Handguns, shotguns, SMGs, rifles, M60 and minigun can be used,
+// each with its own fire delay (the mod's FIREDELAY values).
 class CManualDriveby
 {
 public:
@@ -17,17 +19,17 @@ public:
 	// delay between shots in ms
 	static int FireDelay(int weaponType);
 
-	// called every frame from the PSP pad code while driving.
-	// sx/sy: stick -1..1 (sy > 0 = down)
-	static void SetInput(bool aimHeld, float sx, float sy);
-	// is the player's current vehicle drive-by in manual-aim mode right now
+	// called every frame from the PSP pad code while driving
+	static void SetInput(bool aimHeld);
+	// is the player's vehicle in manual-aim mode right now
 	static bool IsAiming(void);
 	// aim yaw relative to the vehicle in radians: 0 forward, +right, +-PI behind
 	static float GetYaw(void);
-	// side classification for animations (left, right or forward/back)
+	// side classification for the animations (left, right or forward/back)
 	static void GetSides(bool *left, bool *right);
-	// world-space aim direction for this vehicle, only for the player's vehicle
-	static bool GetAimDirection(CVehicle *vehicle, CVector *dir);
+	// world-space direction from `source` to the crosshair point, only for the
+	// player's vehicle while aiming
+	static bool GetAimDirection(CVehicle *vehicle, const CVector &source, CVector *dir);
 
 	static void DrawCrosshair(void);
 };
