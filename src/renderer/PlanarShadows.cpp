@@ -31,6 +31,10 @@
 #define MAX_SKEW 1.8f
 // how dark the copy is, compared with the shadow strength of the time of day
 #define SHADOW_ALPHA_SCALE 0.55f
+// how far away a wall can be and still get the shadow (metres)
+#define WALL_RANGE 5.0f
+// how many people can get a shadow on a wall (the checks cost time)
+#define MAX_WALL_CASTERS 3
 #define MAX_NODES 64
 #define MAX_MATS 16
 
@@ -182,11 +186,122 @@ PlanarAtomicCB(RpAtomic *atomic, void *data)
 	return atomic;
 }
 
+// Squash a matrix onto the plane n.x = d along the direction D:
+// a point p goes to p + D*t with t = (d - n.p)/(n.D); directions lose their part along n.
 static void
-RenderPedCopy(CEntity *e, float a, float b, uint8 alpha)
+SquashMatrix(RwMatrix *m, const CVector &n, float d, const CVector &D)
+{
+	float nD = n.x*D.x + n.y*D.y + n.z*D.z;
+	if(nD > -0.05f && nD < 0.05f)
+		return;
+	float inv = 1.0f / nD;
+	RwV3d *dirs[3] = { &m->right, &m->up, &m->at };
+	for(int32 i = 0; i < 3; i++){
+		float t = -(n.x*dirs[i]->x + n.y*dirs[i]->y + n.z*dirs[i]->z) * inv;
+		dirs[i]->x += D.x * t;
+		dirs[i]->y += D.y * t;
+		dirs[i]->z += D.z * t;
+	}
+	float t = (d - (n.x*m->pos.x + n.y*m->pos.y + n.z*m->pos.z)) * inv;
+	m->pos.x += D.x * t;
+	m->pos.y += D.y * t;
+	m->pos.z += D.z * t;
+}
+
+// Draws the person (and the gun in the hand) squashed onto one plane.
+static void
+DrawOnPlane(CPed *ped, RpClump *clump, RpHAnimHierarchy *hier, const CVector &n, float d, const CVector &D, uint8 alpha)
+{
+	int32 num = hier->numNodes;
+	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
+
+	static RwMatrix saved[MAX_NODES];
+	memcpy(saved, mats, num * sizeof(RwMatrix));
+
+	// the gun's own matrix is the right hand's (like CPed::Render does it)
+	RwMatrix hand;
+	bool weapon = false;
+	RpAtomic *wep = ped->m_pWeaponModel;
+	if(wep && ped->m_pFrames[PED_HANDR]){
+		int32 idx = RpHAnimIDGetIndex(hier, ped->m_pFrames[PED_HANDR]->nodeID);
+		if(idx >= 0 && idx < num && RpAtomicGetFrame(wep)){
+			hand = saved[idx];
+			weapon = true;
+		}
+	}
+
+	for(int32 i = 0; i < num; i++)
+		SquashMatrix(&mats[i], n, d, D);
+
+	PlanarCtx ctx;
+	ctx.alpha = alpha;
+	RpClumpForAllAtomics(clump, PlanarAtomicCB, &ctx);
+
+	if(weapon){
+		RwFrame *frame = RpAtomicGetFrame(wep);
+		RwMatrix flat = hand;
+		SquashMatrix(&flat, n, d, D);
+		*RwFrameGetMatrix(frame) = flat;
+		RwFrameUpdateObjects(frame);
+		PlanarAtomicCB(wep, &ctx);
+		// back to where the game put it
+		*RwFrameGetMatrix(frame) = hand;
+		RwFrameUpdateObjects(frame);
+	}
+
+	memcpy(mats, saved, num * sizeof(RwMatrix));
+}
+
+// Looks for a wall in the direction of the shadow. The shadow is only put on it if
+// the head, the feet and both sides of the person all land on the same wall
+// (otherwise it would hang in the air at the edge of the wall).
+static bool
+FindWall(const CVector &pos, const CVector &Dn, CVector *wallN, float *wallD)
+{
+	CColPoint cp;
+	CEntity *hit = nil;
+	if(!CWorld::ProcessLineOfSight(pos, pos + Dn * WALL_RANGE, cp, hit, true, false, false, false, false, true))
+		return false;
+	CVector N = cp.normal;
+	if(N.z > 0.5f || N.z < -0.5f)	// ground or ceiling, not a wall
+		return false;
+	if(N.x*Dn.x + N.y*Dn.y + N.z*Dn.z > -0.2f)	// wall barely faces the light
+		return false;
+	float d = N.x*(cp.point.x) + N.y*(cp.point.y) + N.z*(cp.point.z) + 0.03f;
+
+	// sideways direction along the wall
+	CVector side(-N.y, N.x, 0.0f);
+	float sl = Sqrt(side.x*side.x + side.y*side.y);
+	if(sl < 0.01f)
+		return false;
+	side.x /= sl; side.y /= sl;
+	CVector probe[4] = {
+		pos + CVector(0.0f, 0.0f, 0.8f),
+		pos + CVector(0.0f, 0.0f, -0.9f),
+		pos + side * 0.6f,
+		pos - side * 0.6f,
+	};
+	for(int32 i = 0; i < 4; i++){
+		CColPoint c2;
+		CEntity *h2 = nil;
+		if(!CWorld::ProcessLineOfSight(probe[i], probe[i] + Dn * (WALL_RANGE + 1.0f), c2, h2, true, false, false, false, false, true))
+			return false;
+		float dist = N.x*c2.point.x + N.y*c2.point.y + N.z*c2.point.z + 0.03f - d;
+		if(dist > 0.4f || dist < -0.4f)
+			return false;
+		if(c2.normal.x*N.x + c2.normal.y*N.y + c2.normal.z*N.z < 0.95f)
+			return false;
+	}
+	*wallN = N;
+	*wallD = d;
+	return true;
+}
+
+static void
+RenderPedCopy(CEntity *e, float a, float b, uint8 alpha, bool tryWall)
 {
 	RpClump *clump = (RpClump*)e->m_rwObject;
-	if(clump == nil || RwObjectGetType(e->m_rwObject) != rpCLUMP)
+	if(clump == nil || RwObjectGetType(e->m_rwObject) != rpCLUMP || !e->IsPed())
 		return;
 	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(clump);
 	if(hier == nil)
@@ -198,6 +313,7 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha)
 	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
 	if(mats == nil || num <= 0 || num > MAX_NODES)
 		return;
+	CPed *ped = (CPed*)e;
 
 	// ground height under the feet
 	CVector pos = e->GetPosition();
@@ -208,25 +324,19 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha)
 		gz = colpoint.point.z;
 	gz += 0.02f;
 
-	// squash every bone matrix onto the ground plane along the sun's rays
-	static RwMatrix saved[MAX_NODES];
-	memcpy(saved, mats, num * sizeof(RwMatrix));
-	for(int32 i = 0; i < num; i++){
-		RwMatrix *m = &mats[i];
-		m->right.x += a * m->right.z;	m->right.y += b * m->right.z;	m->right.z = 0.0f;
-		m->up.x    += a * m->up.z;	m->up.y    += b * m->up.z;	m->up.z    = 0.0f;
-		m->at.x    += a * m->at.z;	m->at.y    += b * m->at.z;	m->at.z    = 0.0f;
-		float h = m->pos.z - gz;
-		m->pos.x += a * h;
-		m->pos.y += b * h;
-		m->pos.z = gz;
+	// the rays of the sun go this way
+	CVector D(a, b, -1.0f);
+
+	DrawOnPlane(ped, clump, hier, CVector(0.0f, 0.0f, 1.0f), gz, D, alpha);
+
+	if(tryWall){
+		float len = Sqrt(D.x*D.x + D.y*D.y + D.z*D.z);
+		CVector Dn(D.x/len, D.y/len, D.z/len);
+		CVector wn;
+		float wd;
+		if(FindWall(pos, Dn, &wn, &wd))
+			DrawOnPlane(ped, clump, hier, wn, wd, D, alpha);
 	}
-
-	PlanarCtx ctx;
-	ctx.alpha = alpha;
-	RpClumpForAllAtomics(clump, PlanarAtomicCB, &ctx);
-
-	memcpy(mats, saved, num * sizeof(RwMatrix));
 }
 
 void
@@ -250,6 +360,7 @@ CPlanarShadows::Render(void)
 	// the ones turned away, so every spot of ground is darkened once
 	RwRenderStateSet(rwRENDERSTATECULLMODE,          (void *)rwCULLMODECULLBACK);
 
+	int32 walls = 0;
 	for(int32 i = 0; i < n; i++){
 		CEntity *e = ms_ped[i];
 		if(e == nil || e->m_rwObject == nil)
@@ -259,7 +370,7 @@ CPlanarShadows::Render(void)
 			continue;
 		if(alpha > 200.0f)
 			alpha = 200.0f;
-		RenderPedCopy(e, a, b, (uint8)alpha);
+		RenderPedCopy(e, a, b, (uint8)alpha, walls++ < MAX_WALL_CASTERS);
 	}
 
 	// (the game's default)
