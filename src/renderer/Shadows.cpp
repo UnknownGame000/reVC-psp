@@ -9,10 +9,6 @@
 #include "Automobile.h"
 #include "Bike.h"
 #include "Ped.h"
-#include "PedModelInfo.h"
-#include "rphanim.h"
-#include "rpskin.h"
-#include "rpworld.h"
 #include "PlayerPed.h"
 #include "World.h"
 #include "Weather.h"
@@ -27,6 +23,7 @@
 #include "TimeStep.h"
 #include "Shadows.h"
 #ifdef PSP
+#include "PlanarShadows.h"
 #include "../skel/psp/psptune.h"
 #endif
 #include "CutsceneObject.h"
@@ -58,318 +55,6 @@ RwTexture *gpCrackedGlassTex;
 RwTexture *gpPostShadowTex;
 RwTexture *gpGoalTex;
 
-#ifdef PSP
-// A small generated alpha mask used by the PSP projected-shadow path. It
-// avoids camera-texture shadow maps and lets the collision-triangle projector
-// draw a low-resolution humanoid silhouette using the PSP's normal texture path.
-static RwTexture *gpPspProjectedPedShadowTex;
-
-// Per-shadow skeleton masks are kept alive until RenderStoredShadows finishes.
-// This avoids the shared-texture bug where every ped would use the last ped's pose.
-static const int PSP_PED_SHADOW_TEX_SIZE = 64;
-
-struct PspPedShadowFrame
-{
-	CVector right, up, at;
-	float minU, maxU, minV, maxV;
-	CVector points[PED_NODE_MAX];
-	bool valid[PED_NODE_MAX];
-};
-
-static bool
-BuildPspPedShadowFrame(CPed *ped, PspPedShadowFrame &frame)
-{
-	if (ped == nil || !ped->GetClump())
-		return false;
-	CVector sun = CTimeCycle::GetSunDirection();
-	if (sun.MagnitudeSqr() < 0.01f)
-		return false;
-	sun.Normalise();
-	if (sun.z <= 0.05f)
-		return false;
-	frame.at = -sun;
-	frame.at.Normalise();
-	CVector worldUp(0.0f, 0.0f, 1.0f);
-	CVector projectedUp = worldUp - frame.at * DotProduct(worldUp, frame.at);
-	if (projectedUp.MagnitudeSqr() > 0.0016f) {
-		frame.up = projectedUp;
-		frame.up.Normalise();
-		frame.right = CrossProduct(frame.up, frame.at);
-		frame.right.Normalise();
-	} else {
-		frame.right = ped->GetRight() - frame.at * DotProduct(ped->GetRight(), frame.at);
-		if (frame.right.MagnitudeSqr() < 0.001f)
-			return false;
-		frame.right.Normalise();
-		frame.up = CrossProduct(frame.at, frame.right);
-		frame.up.Normalise();
-	}
-
-	// These are the animated HAnim node positions, not a fixed stick-figure pose.
-	// The renderer's hierarchy matrices are updated by the normal ped animation pass.
-	static const int nodes[] = {
-		PED_MID, PED_NECK, PED_HEAD,
-		PED_CLAVICLEL, PED_UPPERARML, PED_FOREARML, PED_HANDL,
-		PED_CLAVICLER, PED_UPPERARMR, PED_FOREARMR, PED_HANDR,
-		PED_UPPERLEGL, PED_LOWERLEGL, PED_FOOTL,
-		PED_UPPERLEGR, PED_LOWERLEGR, PED_FOOTR
-	};
-	frame.minU = frame.minV = 1.0e10f;
-	frame.maxU = frame.maxV = -1.0e10f;
-	for (int i = 0; i < PED_NODE_MAX; i++) frame.valid[i] = false;
-	for (uint32 i = 0; i < sizeof(nodes)/sizeof(nodes[0]); i++) {
-		int node = nodes[i];
-		CVector pos = ped->GetNodePosition(node);
-		frame.points[node] = pos;
-		frame.valid[node] = true;
-		float u = DotProduct(pos, frame.right);
-		float v = DotProduct(pos, frame.up);
-		frame.minU = Min(frame.minU, u); frame.maxU = Max(frame.maxU, u);
-		frame.minV = Min(frame.minV, v); frame.maxV = Max(frame.maxV, v);
-	}
-	if (frame.maxU - frame.minU <= 0.05f || frame.maxV - frame.minV <= 0.05f)
-		return false;
-	// Joint centres sit inside the rendered mesh. Expand the sampling window so
-	// shoulders, sleeves, torso width and shoes are not clipped by the mask.
-	float centerU = (frame.minU + frame.maxU) * 0.5f;
-	float centerV = (frame.minV + frame.maxV) * 0.5f;
-	float halfU = (frame.maxU - frame.minU) * 0.72f;
-	float halfV = (frame.maxV - frame.minV) * 0.56f;
-	frame.minU = centerU - halfU; frame.maxU = centerU + halfU;
-	frame.minV = centerV - halfV; frame.maxV = centerV + halfV;
-	return true;
-}
-
-static void
-PspShadowDrawDisc(RwUInt32 *pixels, float cx, float cy, float radius)
-{
-	int x0 = Max(0, (int)(cx-radius-1.0f));
-	int x1 = Min(PSP_PED_SHADOW_TEX_SIZE-1, (int)(cx+radius+1.0f));
-	int y0 = Max(0, (int)(cy-radius-1.0f));
-	int y1 = Min(PSP_PED_SHADOW_TEX_SIZE-1, (int)(cy+radius+1.0f));
-	for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
-		float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-		float coverage = Clamp(radius + 0.5f - Sqrt(dx*dx + dy*dy), 0.0f, 1.0f);
-		RwUInt32 a = (RwUInt32)(coverage * 224.0f);
-		RwUInt32 &pixel = pixels[x + y*PSP_PED_SHADOW_TEX_SIZE];
-		if ((pixel >> 24) < a) pixel = a << 24;
-	}
-}
-
-static void
-PspShadowDrawBone(RwUInt32 *pixels, float ax, float ay, float bx, float by, float radius)
-{
-	float dx = bx-ax, dy = by-ay;
-	int steps = Max(1, (int)(Sqrt(dx*dx + dy*dy) * 1.5f));
-	for (int i = 0; i <= steps; i++) {
-		float t = (float)i/(float)steps;
-		PspShadowDrawDisc(pixels, ax+dx*t, ay+dy*t, radius);
-	}
-}
-
-static CVector
-PspShadowTransformPoint(const CVector &v, const RwMatrix &m)
-{
-	return CVector(
-		v.x*m.right.x + v.y*m.up.x + v.z*m.at.x + m.pos.x,
-		v.x*m.right.y + v.y*m.up.y + v.z*m.at.y + m.pos.y,
-		v.x*m.right.z + v.y*m.up.z + v.z*m.at.z + m.pos.z);
-}
-
-static void
-PspShadowRasterizeTriangle(RwUInt32 *pixels, const CVector &a, const CVector &b, const CVector &c,
-	const PspPedShadowFrame &frame, float scale, float centerU, float centerV)
-{
-	float ax = 32.0f + (DotProduct(a, frame.right)-centerU)*scale;
-	float ay = 32.0f - (DotProduct(a, frame.up)-centerV)*scale;
-	float bx = 32.0f + (DotProduct(b, frame.right)-centerU)*scale;
-	float by = 32.0f - (DotProduct(b, frame.up)-centerV)*scale;
-	float cx = 32.0f + (DotProduct(c, frame.right)-centerU)*scale;
-	float cy = 32.0f - (DotProduct(c, frame.up)-centerV)*scale;
-	float area = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
-	if (Abs(area) < 0.0001f) return;
-	int minX = Clamp((int)Floor(Min(ax, Min(bx, cx))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
-	int maxX = Clamp((int)Ceil (Max(ax, Max(bx, cx))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
-	int minY = Clamp((int)Floor(Min(ay, Min(by, cy))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
-	int maxY = Clamp((int)Ceil (Max(ay, Max(by, cy))), 0, PSP_PED_SHADOW_TEX_SIZE-1);
-	for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
-		float px = x + 0.5f, py = y + 0.5f;
-		float w0 = ((bx-px)*(cy-py) - (by-py)*(cx-px)) / area;
-		float w1 = ((cx-px)*(ay-py) - (cy-py)*(ax-px)) / area;
-		float w2 = 1.0f - w0 - w1;
-		if (w0 >= -0.001f && w1 >= -0.001f && w2 >= -0.001f) {
-			RwUInt32 &pixel = pixels[x + y*PSP_PED_SHADOW_TEX_SIZE];
-			pixel = 224u << 24;
-		}
-	}
-}
-
-struct PspPedMeshShadowContext
-{
-	RwUInt32 *pixels;
-	PspPedShadowFrame *frame;
-	float scale, centerU, centerV;
-};
-
-static RpAtomic *
-PspShadowRasterizeSkinnedAtomic(RpAtomic *atomic, void *data)
-{
-	PspPedMeshShadowContext *ctx = (PspPedMeshShadowContext*)data;
-	RpGeometry *geometry = RpAtomicGetGeometry(atomic);
-	if (geometry == nil || RpGeometryGetNumVertices(geometry) <= 0 || RpGeometryGetNumTriangles(geometry) <= 0)
-		return atomic;
-	RwV3d *source = RpMorphTargetGetVertices(RpGeometryGetMorphTarget(geometry, 0));
-	RpTriangle *triangles = RpGeometryGetTriangles(geometry);
-	int numVertices = RpGeometryGetNumVertices(geometry);
-	if (source == nil || triangles == nil) return atomic;
-
-	RpSkin *skin = RpSkinGeometryGetSkin(geometry);
-	RpHAnimHierarchy *hier = skin ? RpSkinAtomicGetHAnimHierarchy(atomic) : nil;
-	RwMatrix skinMatrices[256];
-	int numBones = skin ? (int)Min((int)RpSkinGetNumBones(skin), 256) : 0;
-	bool worldSpace = false;
-	if (skin && hier) {
-		RwMatrix *animated = RpHAnimHierarchyGetMatrixArray(hier);
-		const RwMatrix *inverse = RpSkinGetSkinToBoneMatrices(skin);
-		numBones = Min(numBones, (int)hier->numNodes);
-		worldSpace = (hier->flags & rw::HAnimHierarchy::LOCALSPACEMATRICES) == 0;
-		for (int i = 0; i < numBones; i++)
-			rw::Matrix::mult(&skinMatrices[i], &inverse[i], &animated[i]);
-	}
-	RwMatrix *atomicMatrix = RwFrameGetLTM(RpAtomicGetFrame(atomic));
-	const RwMatrixWeights *weights = skin ? RpSkinGetVertexBoneWeights(skin) : nil;
-	const RwUInt32 *indices = skin ? RpSkinGetVertexBoneIndices(skin) : nil;
-
-	// Transform source vertices with the same four-influence skinning data used by
-	// the PSP renderer, then rasterize the actual geometry triangles into the mask.
-	// Per-triangle vertex transforms keep memory use bounded on PSP.
-	for (int t = 0; t < RpGeometryGetNumTriangles(geometry); t++) {
-		CVector out[3];
-		bool valid = true;
-		for (int k = 0; k < 3; k++) {
-			int vi = triangles[t].v[k];
-			if (vi < 0 || vi >= numVertices) { valid = false; break; }
-			CVector base(source[vi].x, source[vi].y, source[vi].z);
-			if (skin && hier && numBones > 0 && weights && indices) {
-				CVector blended(0.0f, 0.0f, 0.0f);
-				const RwMatrixWeights &w = weights[vi];
-				const float ws[4] = { w.w0, w.w1, w.w2, w.w3 };
-				for (int j = 0; j < 4; j++) {
-					int bone = (int)indices[vi*4+j];
-					if (ws[j] <= 0.0f || bone < 0 || bone >= numBones) continue;
-					CVector q = PspShadowTransformPoint(base, skinMatrices[bone]);
-					blended += q * ws[j];
-				}
-				out[k] = worldSpace ? blended : PspShadowTransformPoint(blended, *atomicMatrix);
-			} else {
-				out[k] = PspShadowTransformPoint(base, *atomicMatrix);
-			}
-		}
-		if (valid) PspShadowRasterizeTriangle(ctx->pixels, out[0], out[1], out[2], *ctx->frame,
-			ctx->scale, ctx->centerU, ctx->centerV);
-	}
-	return atomic;
-}
-
-static RwTexture *
-CreatePspAnimatedPedShadowTexture(CPed *ped, PspPedShadowFrame &frame)
-{
-	if (!BuildPspPedShadowFrame(ped, frame)) return nil;
-	RwRaster *raster = RwRasterCreate(PSP_PED_SHADOW_TEX_SIZE, PSP_PED_SHADOW_TEX_SIZE, 0,
-		rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
-	if (raster == nil) return nil;
-	RwUInt32 *pixels = (RwUInt32*)RwRasterLock(raster, 0, rwRASTERLOCKWRITE);
-	if (pixels == nil) { RwRasterDestroy(raster); return nil; }
-	for (int i = 0; i < PSP_PED_SHADOW_TEX_SIZE*PSP_PED_SHADOW_TEX_SIZE; i++) pixels[i] = 0;
-
-	// Keep a uniform world-to-mask scale so the projected mesh retains its real proportions.
-	float spanU = frame.maxU-frame.minU, spanV = frame.maxV-frame.minV;
-	float scale = 54.0f / Max(spanU, spanV);
-	PspPedMeshShadowContext context;
-	context.pixels = pixels;
-	context.frame = &frame;
-	context.scale = scale;
-	context.centerU = (frame.minU+frame.maxU)*0.5f;
-	context.centerV = (frame.minV+frame.maxV)*0.5f;
-	RpClumpForAllAtomics(ped->GetClump(), PspShadowRasterizeSkinnedAtomic, &context);
-
-	// A tiny soft expansion hides subpixel cracks between adjacent mesh triangles.
-	for (int y = 1; y < PSP_PED_SHADOW_TEX_SIZE-1; y++) for (int x = 1; x < PSP_PED_SHADOW_TEX_SIZE-1; x++) {
-		int i = x + y*PSP_PED_SHADOW_TEX_SIZE;
-		if (pixels[i] == 0 && (pixels[i-1] || pixels[i+1] || pixels[i-PSP_PED_SHADOW_TEX_SIZE] || pixels[i+PSP_PED_SHADOW_TEX_SIZE]))
-			pixels[i] = 112u << 24;
-	}
-	RwRasterUnlock(raster);
-	RwTexture *texture = RwTextureCreate(raster);
-	if (texture == nil) { RwRasterDestroy(raster); return nil; }
-	RwTextureSetFilterMode(texture, rwFILTERLINEAR);
-	RwTextureSetAddressing(texture, rwTEXTUREADDRESSCLAMP);
-	return texture;
-}
-
-static float
-PspShadowSegmentDistance(float px, float py, float ax, float ay, float bx, float by, float radius)
-{
-	float dx = bx - ax;
-	float dy = by - ay;
-	float lengthSqr = dx*dx + dy*dy;
-	float t = lengthSqr > 0.0001f ? ((px-ax)*dx + (py-ay)*dy) / lengthSqr : 0.0f;
-	t = Clamp(t, 0.0f, 1.0f);
-	dx = px - (ax + t*(bx-ax));
-	dy = py - (ay + t*(by-ay));
-	return Sqrt(dx*dx + dy*dy) - radius;
-}
-
-static RwTexture *
-CreatePspProjectedPedShadowTexture(void)
-{
-	const int size = 64;
-	RwRaster *raster = RwRasterCreate(size, size, 0, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
-	if (raster == nil)
-		return nil;
-
-	RwUInt32 *pixels = (RwUInt32*)RwRasterLock(raster, 0, rwRASTERLOCKWRITE);
-	if (pixels == nil) {
-		RwRasterDestroy(raster);
-		return nil;
-	}
-
-	for (int y = 0; y < size; y++) {
-		for (int x = 0; x < size; x++) {
-			float px = x + 0.5f;
-			float py = y + 0.5f;
-			float d = Sqrt(SQR(px-32.0f) + SQR(py-9.0f)) - 4.6f; // head
-			d = Min(d, PspShadowSegmentDistance(px, py, 32.0f, 15.0f, 32.0f, 39.0f, 6.8f)); // torso
-			d = Min(d, PspShadowSegmentDistance(px, py, 27.0f, 19.0f, 15.0f, 38.0f, 2.9f)); // left arm
-			d = Min(d, PspShadowSegmentDistance(px, py, 37.0f, 19.0f, 49.0f, 38.0f, 2.9f)); // right arm
-			d = Min(d, PspShadowSegmentDistance(px, py, 29.0f, 37.0f, 25.5f, 58.0f, 3.2f)); // left leg
-			d = Min(d, PspShadowSegmentDistance(px, py, 35.0f, 37.0f, 38.5f, 58.0f, 3.2f)); // right leg
-			d = Min(d, PspShadowSegmentDistance(px, py, 32.0f, 13.0f, 32.0f, 18.0f, 2.4f)); // neck
-
-			float coverage = Clamp(0.5f - d, 0.0f, 1.0f);
-			RwUInt32 alpha = (RwUInt32)(coverage * 224.0f);
-			// PSP texture packing is R,G,B,A in ascending byte order. Black RGB
-			// with soft alpha yields a conventional dark projected shadow.
-			pixels[x + y*size] = alpha << 24;
-		}
-	}
-
-	RwRasterUnlock(raster);
-	RwTexture *texture = RwTextureCreate(raster);
-	if (texture == nil) {
-		RwRasterDestroy(raster);
-		return nil;
-	}
-	RwTextureSetFilterMode(texture, rwFILTERLINEAR);
-	RwTextureSetAddressing(texture, rwTEXTUREADDRESSCLAMP);
-	return texture;
-}
-#endif
-
-#ifdef PSP
-static void CastProjectedPedShadowSectorList(CPtrList &ptrList, CEntity *caster, int16 intensity, float maxDepth);
-#endif
-
 int16            CShadows::ShadowsStoredToBeRendered;
 CStoredShadow    CShadows::asShadowsStored  [MAX_STOREDSHADOWS];
 CPolyBunch       CShadows::aPolyBunches     [MAX_POLYBUNCHES];
@@ -384,6 +69,9 @@ bool gbCountPolysInShadow;
 void
 CShadows::Init(void)
 {
+#ifdef PSP
+	CPlanarShadows::Reset();
+#endif
 	CTxdStore::PushCurrentTxd();
 
 	int32 slut = CTxdStore::FindTxdSlot("particle");
@@ -406,10 +94,6 @@ CShadows::Init(void)
 	gpPostShadowTex       = RwTextureRead("lamp_shad_64", nil);
 
 	CTxdStore::PopCurrentTxd();
-
-#ifdef PSP
-	gpPspProjectedPedShadowTex = CreatePspProjectedPedShadowTexture();
-#endif
 
 	ASSERT(gpShadowCarTex != nil);
 	ASSERT(gpShadowPedTex != nil);
@@ -506,12 +190,6 @@ CShadows::Shutdown(void)
 	ASSERT(gpCrackedGlassTex != nil);
 	ASSERT(gpPostShadowTex != nil);
 
-#ifdef PSP
-	if (gpPspProjectedPedShadowTex) {
-		RwTextureDestroy(gpPspProjectedPedShadowTex);
-		gpPspProjectedPedShadowTex = nil;
-	}
-#endif
 	RwTextureDestroy(gpShadowCarTex);
 	RwTextureDestroy(gpShadowPedTex);
 	RwTextureDestroy(gpShadowHeliTex);
@@ -821,9 +499,7 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowType, RwTexture *pTexture, CVector
 		asShadowsStored[ShadowsStoredToBeRendered].m_nBlue                   = nBlue;
 		asShadowsStored[ShadowsStoredToBeRendered].m_fZDistance              = fZDistance;
 		asShadowsStored[ShadowsStoredToBeRendered].m_nFlags.bDrawOnWater     = bDrawOnWater;
-		asShadowsStored[ShadowsStoredToBeRendered].m_nFlags.bRendered        = false;
 		asShadowsStored[ShadowsStoredToBeRendered].m_nFlags.bDrawOnBuildings = bDrawOnBuildings;
-		asShadowsStored[ShadowsStoredToBeRendered].m_nFlags.bProjected3D     = false;
 		asShadowsStored[ShadowsStoredToBeRendered].m_fScale                  = fScale;
 		asShadowsStored[ShadowsStoredToBeRendered].m_pCutsceneShadow         = pShadow;
 
@@ -939,6 +615,11 @@ CShadows::StoreShadowForVehicle(CVehicle *pCar, VEH_SHD_TYPE type)
 			
 			CarPos.x -= pCar->GetForward().x * (((fVehicleHeight/2) - pCar->GetColModel()->boundingBox.max.y)*size);
 			CarPos.y -= pCar->GetForward().y * (((fVehicleHeight/2) - pCar->GetColModel()->boundingBox.max.y)*size);
+#ifdef PSP
+			// real_shadows: the shadow leans away from the sun
+			if(type == VEH_SHD_TYPE_CAR || type == VEH_SHD_TYPE_BIKE)
+				CPlanarShadows::OffsetForSun(CarPos, pCar->GetColModel()->boundingBox.GetSize().z * 0.5f);
+#endif
 			
 			RwTexture *tex = gpShadowCarTex;
 			switch ( type )
@@ -1205,7 +886,9 @@ CShadows::StoreShadowForPed(CPed *pPed, float fDisplacementX, float fDisplacemen
 {
 	ASSERT(pPed != nil);
 #ifdef PSP
-	if(pspTune.shadows < 1 || pspTune.shadows < 2 && pPed != (CPed*)FindPlayerPed()) return;
+	// (real_shadows: the person is drawn flat on the ground, see PlanarShadows.cpp)
+	if((pspTune.shadows < 1 || pspTune.shadows < 2 && pPed != (CPed*)FindPlayerPed()) &&
+	   (pspTune.realShadows < 1 || pspTune.realShadows < 2 && pPed != (CPed*)FindPlayerPed())) return;
 #endif
 
 	if ( pPed->bIsVisible )
@@ -1236,39 +919,6 @@ CShadows::StoreShadowForPed(CPed *pPed, float fDisplacementX, float fDisplacemen
 	}
 }
 
-#ifdef PSP
-static bool
-StorePspProjectedPedShadow(CEntity *pPedObject, int16 intensity)
-{
-	if (pPedObject == nil || intensity <= 0 || pspTune.shadows < 1)
-		return false;
-	CPed *ped = (CPed*)pPedObject;
-	PspPedShadowFrame frame;
-	RwTexture *texture = CreatePspAnimatedPedShadowTexture(ped, frame);
-	if (texture == nil)
-		return false;
-	float spanU = frame.maxU-frame.minU;
-	float spanV = frame.maxV-frame.minV;
-	float halfWidth = Max(0.22f, spanU*0.58f + 0.12f);
-	float halfHeight = Max(0.28f, spanV*0.58f + 0.12f);
-	float sunHeight = Max(frame.at.z * -1.0f, 0.12f);
-	float maxDepth = Min(6.0f, Max(2.5f, (spanV*0.35f + 0.8f) / sunHeight));
-	float extent = Clamp(maxDepth + halfWidth + halfHeight, 4.0f, 15.0f);
-	CVector shadowPos = pPedObject->GetPosition();
-	int16 slot = CShadows::ShadowsStoredToBeRendered;
-	CShadows::StoreShadowToBeRendered(SHADOWTYPE_DARK, texture, &shadowPos,
-		extent, 0.0f, 0.0f, extent, intensity, 255, 255, 255,
-		maxDepth, false, 1.0f, nil, true);
-	if (CShadows::ShadowsStoredToBeRendered > slot) {
-		CShadows::asShadowsStored[slot].m_nFlags.bProjected3D = true;
-		CShadows::asShadowsStored[slot].m_pProjectedCaster = pPedObject;
-		return true;
-	}
-	RwTextureDestroy(texture);
-	return false;
-}
-#endif
-
 void
 CShadows::StoreShadowForPedObject(CEntity *pPedObject, float fDisplacementX, float fDisplacementY,
 								float fFrontX, float fFrontY, float fSideX, float fSideY)
@@ -1280,12 +930,6 @@ CShadows::StoreShadowForPedObject(CEntity *pPedObject, float fDisplacementX, flo
 	float fDistToCamSqr = (PedPos - TheCamera.GetPosition()).MagnitudeSqr2D();
 
 	float fDrawDistance = 26.0f;
-#ifdef PSP
-	// Casting many nearby NPC silhouettes can be expensive on PSP; keep the
-	// all-ped mode tighter while retaining the normal player shadow radius.
-	if (pspTune.shadows >= 2 && pPedObject != FindPlayerPed())
-		fDrawDistance = 18.0f;
-#endif
 
 	if ( fDistToCamSqr < SQR(fDrawDistance*0.5f) )
 	{
@@ -1303,24 +947,23 @@ CShadows::StoreShadowForPedObject(CEntity *pPedObject, float fDisplacementX, flo
 			else
 				nColorStrength = CTimeCycle::GetShadowStrength();
 
+#ifdef PSP
+			// a flat copy of the model instead of the blob
+			if(pPedObject->IsPed() && CPlanarShadows::AddPed(pPedObject, nColorStrength))
+				return;
+			// no copy: the blob, if the shadows setting wants one for this person
+			if(pspTune.shadows < 1 || pspTune.shadows < 2 && pPedObject != FindPlayerPed())
+				return;
+#endif
+
 			PedPos.x += fDisplacementX;
 			PedPos.y += fDisplacementY;
 
-#ifdef PSP
-			// Project a low-resolution character silhouette onto nearby collision
-			// triangles, including upright building faces.
-			if (!StorePspProjectedPedShadow(pPedObject, (int16)Clamp(nColorStrength, 0, 255)))
-				StoreShadowToBeRendered(SHADOWTYPE_DARK, gpShadowPedTex, &PedPos,
-						fFrontX, fFrontY, fSideX, fSideY,
-						nColorStrength, nColorStrength, nColorStrength, nColorStrength,
-						4.0f, false, 1.0f, nil, pPedObject == FindPlayerPed());
-#else
 			StoreShadowToBeRendered(SHADOWTYPE_DARK, gpShadowPedTex, &PedPos,
 					fFrontX, fFrontY,
 					fSideX, fSideY,
 					nColorStrength, nColorStrength, nColorStrength, nColorStrength,
 					4.0f, false, 1.0f, nil, pPedObject == FindPlayerPed());
-#endif
 		}
 	}
 }
@@ -1525,18 +1168,6 @@ CShadows::RenderStoredShadows(void)
 
 							ASSERT(pCurSector != nil);
 							
-#ifdef PSP
-							if ( asShadowsStored[j].m_nFlags.bProjected3D )
-							{
-								CastProjectedPedShadowSectorList(pCurSector->m_lists[ENTITYLIST_BUILDINGS],
-										asShadowsStored[j].m_pProjectedCaster, asShadowsStored[j].m_nIntensity,
-										asShadowsStored[j].m_fZDistance);
-								CastProjectedPedShadowSectorList(pCurSector->m_lists[ENTITYLIST_BUILDINGS_OVERLAP],
-										asShadowsStored[j].m_pProjectedCaster, asShadowsStored[j].m_nIntensity,
-										asShadowsStored[j].m_fZDistance);
-							}
-							else
-#endif
 							if ( asShadowsStored[j].m_pCutsceneShadow )
 							{
 								CastCutsceneShadowSectorList(pCurSector->m_lists[ENTITYLIST_BUILDINGS],
@@ -1652,21 +1283,15 @@ CShadows::RenderStoredShadows(void)
 		}
 	}
 
+#ifdef PSP
+	CPlanarShadows::Render();
+#endif
+
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS,    (void *)rwTEXTUREADDRESSWRAP);
 
-#ifdef PSP
-	// Projected ped masks are allocated per caster so each animated pose is
-	// preserved for this render. Release them only after all shadow batches finish.
-	for (int32 i = 0; i < ShadowsStoredToBeRendered; i++)	{
-		if (asShadowsStored[i].m_nFlags.bProjected3D && asShadowsStored[i].m_pTexture) {
-			RwTextureDestroy(asShadowsStored[i].m_pTexture);
-			asShadowsStored[i].m_pTexture = nil;
-		}
-	}
-#endif
 	ShadowsStoredToBeRendered = 0;
 
 	POP_RENDERGROUP();
@@ -2512,19 +2137,14 @@ RwV3d *ShadowRenderTriangleCB(RwV3d *points, RwV3d *normal, ProjectionParam *par
 {
 	RwV3d vIn[3];
 	RwV3d vShad[3];
-	RwV3d worldNormal;
 	
 	RwV3dTransformPoints(&vIn[0], points, 3, &param->entityMatrix);
-#ifdef PSP
-	// The lightweight PSP RenderWare layer does not implement the vector
-	// transform helper, so transform the local normal through the basis axes.
-	worldNormal.x = normal->x*param->entityMatrix.right.x + normal->y*param->entityMatrix.up.x + normal->z*param->entityMatrix.at.x;
-	worldNormal.y = normal->x*param->entityMatrix.right.y + normal->y*param->entityMatrix.up.y + normal->z*param->entityMatrix.at.y;
-	worldNormal.z = normal->x*param->entityMatrix.right.z + normal->y*param->entityMatrix.up.z + normal->z*param->entityMatrix.at.z;
-	if (RwV3dDotProduct(&worldNormal, &param->at) > 0.0f)
-#else
+	
+	/*
+	 *  Reject backfacing triangles
+	 *  This reject the triangles parallel to the light as well 
+	 */
 	if (RwV3dDotProduct(normal, &param->at) > 0.0f)
-#endif
 	{
 		return points;
 	}
@@ -2542,8 +2162,7 @@ RwV3d *ShadowRenderTriangleCB(RwV3d *points, RwV3d *normal, ProjectionParam *par
 	 *  (x,y test).
 	 */
 	if (((vShad[0].z < 0.0f) && (vShad[1].z < 0.0f)
-		&& (vShad[2].z < 0.0f)) || ((vShad[0].z > 1.0f) && (vShad[1].z > 1.0f)
-		&& (vShad[2].z > 1.0f)) || ((vShad[0].x < 0.0f)
+		&& (vShad[2].z < 0.0f)) || ((vShad[0].x < 0.0f)
 									&& (vShad[1].x < 0.0f)
 									&& (vShad[2].x < 0.0f))
 		|| ((vShad[0].x > 1.0f) && (vShad[1].x > 1.0f)
@@ -2623,99 +2242,6 @@ RwV3d *ShadowRenderTriangleCB(RwV3d *points, RwV3d *normal, ProjectionParam *par
 	
 	return points;
 }
-
-#ifdef PSP
-static void
-CastProjectedPedShadowSectorList(CPtrList &ptrList, CEntity *caster, int16 intensity, float maxDepth)
-{
-	if (caster == nil || intensity <= 0 || maxDepth <= 0.1f)
-		return;
-
-	CColModel *casterCol = caster->GetColModel();
-	if (casterCol == nil)
-		return;
-
-	PspPedShadowFrame frame;
-	if (!BuildPspPedShadowFrame((CPed*)caster, frame)) return;
-	CVector at = frame.at;
-	CVector right = frame.right;
-	CVector up = frame.up;
-	float halfWidth = Max(0.22f, (frame.maxU-frame.minU)*0.58f + 0.12f);
-	float halfHeight = Max(0.28f, (frame.maxV-frame.minV)*0.58f + 0.12f);
-	CVector origin = caster->GetPosition();
-	origin.z += (casterCol->boundingBox.max.z + casterCol->boundingBox.min.z) * 0.5f;
-	// Centre the projector on the animated skeleton's measured bounds so the
-	// silhouette texture and collision-triangle UVs share the exact same frame.
-	float centerU = (frame.minU + frame.maxU) * 0.5f;
-	float centerV = (frame.minV + frame.maxV) * 0.5f;
-	origin += right * (centerU - DotProduct(origin, right));
-	origin += up * (centerV - DotProduct(origin, up));
-
-	RwMatrix projector;
-	RwMatrixSetIdentity(&projector);
-	RwV3d axisRight = { right.x, right.y, right.z };
-	RwV3d axisUp = { up.x, up.y, up.z };
-	RwV3d axisAt = { at.x, at.y, at.z };
-	RwV3d projectorPos = { origin.x, origin.y, origin.z };
-	*RwMatrixGetRight(&projector) = axisRight;
-	*RwMatrixGetUp(&projector) = axisUp;
-	*RwMatrixGetAt(&projector) = axisAt;
-	*RwMatrixGetPos(&projector) = projectorPos;
-	RwMatrixUpdate(&projector);
-
-	ProjectionParam proj;
-	RwMatrixInvert(&proj.invMatrix, &projector);
-	RwV3d scale = { 0.5f / halfWidth, -0.5f / halfHeight, 1.0f / maxDepth };
-	RwMatrixScale(&proj.invMatrix, &scale, rwCOMBINEPOSTCONCAT);
-	RwV3d translate = { 0.5f, 0.5f, 0.0f };
-	RwMatrixTranslate(&proj.invMatrix, &translate, rwCOMBINEPOSTCONCAT);
-	proj.at.x = at.x;
-	proj.at.y = at.y;
-	proj.at.z = at.z;
-	proj.shadowValue = (RwUInt8)Clamp((int)intensity, 0, 255);
-	proj.fade = TRUE;
-	proj.numIm3DBatch = 0;
-
-	CPtrNode *node = ptrList.first;
-	while (node != nil) {
-		CEntity *receiver = (CEntity*)node->item;
-		node = node->next;
-		if (receiver == nil || receiver == caster)
-			continue;
-		if (receiver->m_scanCode == CWorld::GetCurrentScanCode())
-			continue;
-		receiver->m_scanCode = CWorld::GetCurrentScanCode();
-		if (!receiver->bUsesCollision || receiver->bDontCastShadowsOn || !IsAreaVisible(receiver->m_area))
-			continue;
-
-		CColModel *collision = receiver->GetColModel();
-		if (collision == nil || collision->numTriangles <= 0 || collision->triangles == nil)
-			continue;
-
-		CCollision::CalculateTrianglePlanes(collision);
-		receiver->GetMatrix().CopyToRwMatrix(&proj.entityMatrix);
-
-		for (int i = 0; i < collision->numTriangles; i++) {
-			CVector a, b, c, normal;
-			collision->GetTrianglePoint(a, collision->triangles[i].a);
-			collision->GetTrianglePoint(b, collision->triangles[i].b);
-			collision->GetTrianglePoint(c, collision->triangles[i].c);
-			collision->trianglePlanes[i].GetNormal(normal);
-			const float offset = 0.025f;
-			a += normal * offset;
-			b += normal * offset;
-			c += normal * offset;
-			RwV3d points[3] = {
-				{ a.x, a.y, a.z },
-				{ b.x, b.y, b.z },
-				{ c.x, c.y, c.z }
-			};
-			RwV3d triNormal = { normal.x, normal.y, normal.z };
-			ShadowRenderTriangleCB(points, &triNormal, &proj);
-		}
-	}
-}
-#endif
 
 void
 CShadows::CastShadowEntityXYZ(CEntity *pEntity, CVector *pPosn,
