@@ -2338,7 +2338,7 @@ void CapturePad(RwInt32 padID)
 		bool lHeld = !!(b & PSP_CTRL_LTRIGGER), rHeld = !!(b & PSP_CTRL_RTRIGGER);
 		if(inVehicle)
 			pspOrbitCam = false;
-		CManualDriveby::SetInput(false, 0.0f, 0.0f);
+		CManualDriveby::SetInput(false);
 		if(inVehicle){
 			// Vice City Stories layout. L only works together with the
 			// stick: L + left / right looks left / right, L + down looks
@@ -2354,19 +2354,22 @@ void CapturePad(RwInt32 padID)
 				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = !!(b & PSP_CTRL_CIRCLE);
 				st.mappedButtons[15] = lHeld;
 				st.mappedButtons[16] = rHeld;
-			}else if(lHeld && player && CManualDriveby::IsWeaponAllowed(player->GetWeapon()->m_eWeaponType)){
-				// manual drive-by: the stick points where the bullets go (L = aim);
-				// the camera still looks out of that side
-				CManualDriveby::SetInput(true, sx, sy);
-				pspStickOverride = 1;
-				float yaw = CManualDriveby::GetYaw();
-				if(yaw > 1.9f || yaw < -1.9f)
-					st.mappedButtons[15] = st.mappedButtons[16] = 1;	// behind
-				else if(yaw < -0.6f)
-					st.mappedButtons[15] = 1;
-				else if(yaw > 0.6f)
-					st.mappedButtons[16] = 1;
+			}else if(lHeld && CCamera::UseSAVehicleCam()){
+				// L + stick: the stick swings the camera freely around the vehicle
+				// (the game's right stick, SA style camera). The car does not steer
+				// while L is held. With a drive-by weapon this is also the aim:
+				// bullets fly where the camera looks (crosshair in the centre).
+				if(player && CManualDriveby::IsWeaponAllowed(player->GetWeapon()->m_eWeaponType))
+					CManualDriveby::SetInput(true);
+				if(rHeld){
+					// L + R: look behind
+					st.mappedButtons[15] = st.mappedButtons[16] = 1;
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = 0;
+					pspStickOverride = 1;
+				}else
+					pspStickOverride = 2;
 			}else if(lHeld){
+				// original VC camera: L + stick looks left / right / behind (the game's L2 / R2)
 				if(sy > 0.5f){
 					st.mappedButtons[15] = st.mappedButtons[16] = 1;	// look behind
 					pspStickOverride = 1;
