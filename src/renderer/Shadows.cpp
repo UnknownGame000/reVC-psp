@@ -232,8 +232,9 @@ PspShadowRasterizeSkinnedAtomic(RpAtomic *atomic, void *data)
 		RwMatrix *animated = RpHAnimHierarchyGetMatrixArray(hier);
 		const RwMatrix *inverse = RpSkinGetSkinToBoneMatrices(skin);
 		numBones = Min(numBones, (int)hier->numNodes);
-		worldSpace = (RpHAnimHierarchyGetFlags(hier) & rpHANIMHIERARCHYLOCALSPACEMATRICES) == 0;
-		for (int i = 0; i < numBones; i++) RwMatrixMultiply(&skinMatrices[i], &inverse[i], &animated[i]);
+		worldSpace = (hier->flags & rw::HAnimHierarchy::LOCALSPACEMATRICES) == 0;
+		for (int i = 0; i < numBones; i++)
+			rw::Matrix::mult(&skinMatrices[i], &inverse[i], &animated[i]);
 	}
 	RwMatrix *atomicMatrix = RwFrameGetLTM(RpAtomicGetFrame(atomic));
 	const RwMatrixWeights *weights = skin ? RpSkinGetVertexBoneWeights(skin) : nil;
