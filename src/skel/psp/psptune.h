@@ -30,6 +30,7 @@ struct PspTune
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
+	int realShadows;	// 0 off, 1 player, 2 player and people near the camera: model squashed on the ground away from the sun
 };
 
 extern PspTune pspTune;

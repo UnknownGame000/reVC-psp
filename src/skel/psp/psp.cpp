@@ -268,6 +268,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	1,	// colourFilter
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
+	0,	// realShadows
 };
 #elif defined(PSP_LITE)
 // PSP-1000 (32 MB): very short draw distance, few people and cars, no music
@@ -297,6 +298,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	0,	// realShadows
 };
 #else
 static const PspTune pspTuneDefaults = {
@@ -325,6 +327,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	2,	// realShadows
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
@@ -378,6 +381,8 @@ static const char *tuneHelp =
 	"# lod_scale: model detail distance (0.4 - 1.2)\n"
 	"# ped_density / car_density: amount of people / traffic (0.0 - 2.0, 1.0 = like the PC game)\n"
 	"# shadows: 0 off, 1 player and cars, 2 all\n"
+	"# real_shadows: model of the player (1) or of the people near you (2) drawn flat on the\n"
+	"#   ground away from the sun, cars get a shadow that leans away from the sun. 0 = off\n"
 	"# particles: 0 reduced, 1 full\n"
 	"# detail_water: 0 simple water, 1 wavy water near the camera\n"
 	"# show_fps: 1 writes fps and timings to the log (while testing)\n"
@@ -468,6 +473,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "fast_hud") == 0) pspTune.halfRateHud = (int)val;
 			else if(strcmp(key, "fps_counter") == 0){ found--; }	// (gone: the counter was removed)
 			else if(strcmp(key, "colour_filter") == 0) pspTune.colourFilter = Clamp((int)val, 0, 3);
+			else if(strcmp(key, "real_shadows") == 0) pspTune.realShadows = Clamp((int)val, 0, 2);
 			else if(strcmp(key, "motion_blur") == 0) pspTune.motionBlur = Clamp((int)val, 0, 2);
 			else found--;
 		}
@@ -538,7 +544,7 @@ pspLoadTune(void)
 #undef SETTINGS_VERSION
 #define SETTINGS_VERSION 11
 #else
-#define SETTINGS_VERSION 8
+#define SETTINGS_VERSION 9
 #endif
 	bool limited = false;
 #ifdef PSP_LITE
@@ -557,6 +563,7 @@ pspLoadTune(void)
 	LITE_MAX(shadows, 1);
 	LITE_MAX(particles, 0);
 	LITE_MAX(detailWater, 0);
+	LITE_MAX(realShadows, 0);
 	#undef LITE_MAX
 	if(limited)
 		pspLog("settings: limited to what fits in the PSP-1000's memory\n");
@@ -570,14 +577,14 @@ pspLoadTune(void)
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nreal_shadows=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspTune.realShadows, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
