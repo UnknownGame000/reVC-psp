@@ -149,7 +149,7 @@ PlanarAtomicCB(RpAtomic *atomic, void *data)
 	RpGeometry *geo = RpAtomicGetGeometry(atomic);
 	if(geo == nil)
 		return atomic;
-	int32 num = RpGeometryGetNumMaterials(geo);
+	int32 num = geo->matList.numMaterials;
 	if(num <= 0 || num > MAX_MATS)
 		return atomic;
 
@@ -192,7 +192,7 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha)
 	if(hier == nil)
 		return;
 	// the bone matrices have to be in world space
-	if(RpHAnimHierarchyGetFlags(hier) & rpHANIMHIERARCHYLOCALSPACEMATRICES)
+	if(hier->flags & rpHANIMHIERARCHYLOCALSPACEMATRICES)
 		return;
 	int32 num = hier->numNodes;
 	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
