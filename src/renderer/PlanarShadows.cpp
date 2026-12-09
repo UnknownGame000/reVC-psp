@@ -17,7 +17,7 @@
 #include "../skel/psp/psptune.h"
 #include "PlanarShadows.h"
 
-namespace rw { namespace psp { void setStrictDepth(int32 on); } }
+namespace rw { namespace psp { void setStrictDepth(int32 on); extern int32 decalDepthBias; } }
 
 // Day: the sun must be above SUN_MIN_Z (sine of its angle over the horizon);
 // the shadow is at full strength from SUN_FULL_Z.
@@ -37,6 +37,8 @@ namespace rw { namespace psp { void setStrictDepth(int32 on); } }
 #define WALL_RANGE 5.0f
 // how many people can get a shadow on a wall (the checks cost time)
 #define MAX_WALL_CASTERS 3
+// extra depth bias (towards the camera) while the copies are drawn, max 15 in total
+#define SHADOW_EXTRA_BIAS 6
 #define MAX_NODES 64
 #define MAX_MATS 16
 
@@ -339,7 +341,7 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha, bool tryWall)
 	CEntity *hit = nil;
 	if(CWorld::ProcessVerticalLine(pos, pos.z - 3.0f, colpoint, hit, true, true, false, true, false, false, nil))
 		gz = colpoint.point.z;
-	gz += 0.03f;
+	gz += 0.05f;
 
 	// the rays of the sun go this way
 	CVector D(a, b, -1.0f);
@@ -375,6 +377,9 @@ CPlanarShadows::Render(void)
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS,    (void *)rwTEXTUREADDRESSWRAP);
+	// strictly nearer is only reliable with some room: pull the copy towards the camera
+	int32 oldBias = rw::psp::decalDepthBias;
+	rw::psp::decalDepthBias = oldBias + SHADOW_EXTRA_BIAS > 15 ? 15 : oldBias + SHADOW_EXTRA_BIAS;
 	rw::psp::setStrictDepth(1);
 	// the copy is seen from above: back faces of the squashed model are
 	// the ones turned away, so every spot of ground is darkened once
@@ -394,6 +399,7 @@ CPlanarShadows::Render(void)
 	}
 
 	rw::psp::setStrictDepth(0);
+	rw::psp::decalDepthBias = oldBias;
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)FALSE);
 	// (the game's default)
 	RwRenderStateSet(rwRENDERSTATECULLMODE,          (void *)rwCULLMODECULLNONE);
