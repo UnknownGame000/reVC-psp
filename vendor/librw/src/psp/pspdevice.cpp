@@ -152,6 +152,10 @@ static RwStateCache rs;
 // row change nothing: the flush is skipped then)
 static bool rsDirty = true;	// texture part
 static bool rsStateDirty = true;	// blending, alpha test, depth, cull
+// 1: a pixel is only drawn if it is strictly nearer than what is there, so shapes that
+// overlap themselves (the flat shadow of a person) are darkened once. Set by the game.
+int32 strictDepth = 0;
+void setStrictDepth(int32 on) { if(on != strictDepth){ strictDepth = on; rsStateDirty = true; } }
 
 // what we last sent to the GE
 struct GeState {
@@ -707,7 +711,7 @@ flushRenderState(void)
 
 		// depth
 		int32 depthTest = rs.ztest || rs.zwrite;
-		int32 depthFunc = rs.ztest ? GU_GEQUAL : GU_ALWAYS;
+		int32 depthFunc = rs.ztest ? (strictDepth ? GU_GREATER : GU_GEQUAL) : GU_ALWAYS;
 		int32 depthMask = rs.zwrite ? 0 : 1;	// 1 disables writes
 		if(force || depthTest != ge.depthTest){
 			if(depthTest) sceGuEnable(GU_DEPTH_TEST);
