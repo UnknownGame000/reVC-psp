@@ -327,10 +327,8 @@ CPedRagdollRuntime::Start(CPed *ped, int dieAnim)
     if (dieAnim == ANIM_STD_DROWN || ped->bIsInWater || ped->bIsDrowning) {
         ++stats.refused; return;
     }
-    // ANIM_STD_NUM is the game's "no animation" death used in vehicles.
-    if (dieAnim == ANIM_STD_NUM && ped->m_nPedState != PED_FALL) {
-        ++stats.refused; return;
-    }
+    // ANIM_STD_NUM is also used when starting a live-hit ragdoll.
+    // Vehicle-entry and drowning exclusions above still apply.
 
     RuntimeSlot *slot = nil;
     for (int i = 0; i < MAX_RAGDOLL_PEDS; ++i) {
@@ -433,11 +431,10 @@ CPedRagdollRuntime::Update(CPed *ped, float dt)
     if (slot == nil || dt <= 0.0f)
         return;
 
-    // Tommy resurrected / ped state reset by a script: hand control back.
-    // Water: let the normal animation take over. Bad numbers: same.
-    if (!ped->DyingOrDead() || ped->bIsInWater || !slot->physics.IsHealthy()) {
-        if (ped->DyingOrDead())
-            ++stats.fellBack;
+    // Keep the simulation active for both living hit-reaction ragdolls and
+    // corpses. Water or invalid physics still returns control to animation.
+    if (ped->bIsInWater || !slot->physics.IsHealthy()) {
+        ++stats.fellBack;
         ReleaseSlot(slot);
         return;
     }
@@ -633,6 +630,16 @@ CPedRagdollRuntime::OnDamage(CPed *victim, CEntity *source, eWeaponType method,
     pending.scale = I::Scale(cls, damage, 1.0f);
     pending.particle = I::ParticleForPiece(pedPiece);
     pending.speedOverride = speedOverride;
+
+    // Start immediately on a qualifying weapon/vehicle hit, not only when
+    // health reaches zero. Start captures the current animated pose.
+    Start(victim, ANIM_STD_NUM);
+    slot = FindSlot(victim);
+    if (slot != nil && pending.ped == victim) {
+        ApplyHitToSlot(slot, pending.dirAway, pending.cls, pending.scale,
+                       pending.particle, pending.speedOverride);
+        pending.ped = nil;
+    }
 }
 
 void

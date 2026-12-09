@@ -7072,7 +7072,9 @@ CPed::SetDie(AnimationId animId, float delta, float speed)
 	}
 
 	SetPedState(PED_DIE);
-	if (animId == ANIM_STD_NUM) {
+	// A successfully started ragdoll owns the pose. Do not blend a standard
+	// death animation over it; ApplyPose writes the simulated HAnim matrices.
+	if (CPedRagdollRuntime::IsActive(this) || animId == ANIM_STD_NUM) {
 		bIsPedDieAnimPlaying = false;
 	} else {
 		dieAssoc = CAnimManager::BlendAnimation(GetClump(), ASSOCGRP_STD, animId, delta);
