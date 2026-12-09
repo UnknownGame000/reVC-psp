@@ -7072,9 +7072,7 @@ CPed::SetDie(AnimationId animId, float delta, float speed)
 	}
 
 	SetPedState(PED_DIE);
-	// An active ragdoll owns the skeleton pose. Do not blend a stock death
-	// animation over it; this also preserves fatal live-hit ragdolls.
-	if (CPedRagdollRuntime::IsActive(this) || animId == ANIM_STD_NUM) {
+	if (animId == ANIM_STD_NUM) {
 		bIsPedDieAnimPlaying = false;
 	} else {
 		dieAssoc = CAnimManager::BlendAnimation(GetClump(), ASSOCGRP_STD, animId, delta);
