@@ -17,6 +17,8 @@
 #include "../skel/psp/psptune.h"
 #include "PlanarShadows.h"
 
+namespace rw { namespace psp { void setStrictDepth(int32 on); } }
+
 // Day: the sun must be above SUN_MIN_Z (sine of its angle over the horizon);
 // the shadow is at full strength from SUN_FULL_Z.
 // Night: the same direction turned around is used as a "moon", at half strength.
@@ -252,46 +254,61 @@ DrawOnPlane(CPed *ped, RpClump *clump, RpHAnimHierarchy *hier, const CVector &n,
 	memcpy(mats, saved, num * sizeof(RwMatrix));
 }
 
-// Looks for a wall in the direction of the shadow. The shadow is only put on it if
-// the head, the feet and both sides of the person all land on the same wall
-// (otherwise it would hang in the air at the edge of the wall).
+// Is there wall surface at Q (a point on the plane)? Short rays straight at the plane.
 static bool
-FindWall(const CVector &pos, const CVector &Dn, CVector *wallN, float *wallD)
+WallAt(const CVector &Q, const CVector &N)
 {
+	CColPoint c;
+	CEntity *h = nil;
+	if(!CWorld::ProcessLineOfSight(Q + N * 0.4f, Q - N * 0.5f, c, h, true, false, false, false, false, true))
+		return false;
+	return c.normal.x*N.x + c.normal.y*N.y + c.normal.z*N.z > 0.9f;
+}
+
+// Looks for a wall where the shadow falls. A wall is looked for sideways at chest height
+// (the sun's rays come down, so the shadow only reaches a wall that is near).
+// The shadow of the head and of both shoulders must land on that wall, and above the
+// ground, or it would hang in the air at the edge of the wall.
+static bool
+FindWall(const CVector &pos, const CVector &Dn, float gz, CVector *wallN, float *wallD)
+{
+	float hl = Sqrt(Dn.x*Dn.x + Dn.y*Dn.y);
+	if(hl < 0.2f)	// sun nearly overhead: short shadow
+		return false;
+	CVector hdir(Dn.x/hl, Dn.y/hl, 0.0f);
+
 	CColPoint cp;
 	CEntity *hit = nil;
-	if(!CWorld::ProcessLineOfSight(pos, pos + Dn * WALL_RANGE, cp, hit, true, false, false, false, false, true))
+	CVector chest = pos + CVector(0.0f, 0.0f, 0.4f);
+	if(!CWorld::ProcessLineOfSight(chest, chest + hdir * WALL_RANGE, cp, hit, true, false, false, false, false, true))
 		return false;
 	CVector N = cp.normal;
 	if(N.z > 0.5f || N.z < -0.5f)	// ground or ceiling, not a wall
 		return false;
-	if(N.x*Dn.x + N.y*Dn.y + N.z*Dn.z > -0.2f)	// wall barely faces the light
+	if(N.x*hdir.x + N.y*hdir.y > -0.3f)	// the wall must face the person
 		return false;
-	float d = N.x*(cp.point.x) + N.y*(cp.point.y) + N.z*(cp.point.z) + 0.03f;
+	float d = N.x*cp.point.x + N.y*cp.point.y + N.z*cp.point.z + 0.03f;
 
-	// sideways direction along the wall
+	float nD = N.x*Dn.x + N.y*Dn.y + N.z*Dn.z;
+	if(nD > -0.2f)	// the light runs along the wall
+		return false;
+
 	CVector side(-N.y, N.x, 0.0f);
 	float sl = Sqrt(side.x*side.x + side.y*side.y);
 	if(sl < 0.01f)
 		return false;
 	side.x /= sl; side.y /= sl;
-	CVector probe[4] = {
-		pos + CVector(0.0f, 0.0f, 0.8f),
-		pos + CVector(0.0f, 0.0f, -0.9f),
-		pos + side * 0.6f,
-		pos - side * 0.6f,
-	};
-	for(int32 i = 0; i < 4; i++){
-		CColPoint c2;
-		CEntity *h2 = nil;
-		if(!CWorld::ProcessLineOfSight(probe[i], probe[i] + Dn * (WALL_RANGE + 1.0f), c2, h2, true, false, false, false, false, true))
-			return false;
-		float dist = N.x*c2.point.x + N.y*c2.point.y + N.z*c2.point.z + 0.03f - d;
-		if(dist > 0.4f || dist < -0.4f)
-			return false;
-		if(c2.normal.x*N.x + c2.normal.y*N.y + c2.normal.z*N.z < 0.95f)
-			return false;
-	}
+
+	// where the head's shadow lands on the plane
+	CVector head = pos + CVector(0.0f, 0.0f, 0.8f);
+	float t = (d - (N.x*head.x + N.y*head.y + N.z*head.z)) / nD;
+	if(t < 0.0f)
+		return false;
+	CVector Q = head + Dn * t;
+	if(Q.z < gz + 0.2f)	// lands on the ground instead
+		return false;
+	if(!WallAt(Q, N) || !WallAt(Q + side * 0.5f, N) || !WallAt(Q - side * 0.5f, N))
+		return false;
 	*wallN = N;
 	*wallD = d;
 	return true;
@@ -322,7 +339,7 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha, bool tryWall)
 	CEntity *hit = nil;
 	if(CWorld::ProcessVerticalLine(pos, pos.z - 3.0f, colpoint, hit, true, true, false, true, false, false, nil))
 		gz = colpoint.point.z;
-	gz += 0.02f;
+	gz += 0.03f;
 
 	// the rays of the sun go this way
 	CVector D(a, b, -1.0f);
@@ -334,7 +351,7 @@ RenderPedCopy(CEntity *e, float a, float b, uint8 alpha, bool tryWall)
 		CVector Dn(D.x/len, D.y/len, D.z/len);
 		CVector wn;
 		float wd;
-		if(FindWall(pos, Dn, &wn, &wd))
+		if(FindWall(pos, Dn, gz, &wn, &wd))
 			DrawOnPlane(ped, clump, hier, wn, wd, D, alpha);
 	}
 }
@@ -353,9 +370,12 @@ CPlanarShadows::Render(void)
 	RwRenderStateSet(rwRENDERSTATESRCBLEND,          (void *)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND,         (void *)rwBLENDINVSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)FALSE);
+	// depth is written and has to be strictly nearer: where the copy overlaps itself
+	// (gun, arms) the ground is darkened only once
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS,    (void *)rwTEXTUREADDRESSWRAP);
+	rw::psp::setStrictDepth(1);
 	// the copy is seen from above: back faces of the squashed model are
 	// the ones turned away, so every spot of ground is darkened once
 	RwRenderStateSet(rwRENDERSTATECULLMODE,          (void *)rwCULLMODECULLBACK);
@@ -373,6 +393,8 @@ CPlanarShadows::Render(void)
 		RenderPedCopy(e, a, b, (uint8)alpha, walls++ < MAX_WALL_CASTERS);
 	}
 
+	rw::psp::setStrictDepth(0);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)FALSE);
 	// (the game's default)
 	RwRenderStateSet(rwRENDERSTATECULLMODE,          (void *)rwCULLMODECULLNONE);
 }
