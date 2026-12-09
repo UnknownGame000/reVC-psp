@@ -7072,8 +7072,8 @@ CPed::SetDie(AnimationId animId, float delta, float speed)
 	}
 
 	SetPedState(PED_DIE);
-	// A successfully started ragdoll owns the pose. Do not blend a standard
-	// death animation over it; ApplyPose writes the simulated HAnim matrices.
+	// An active ragdoll owns the skeleton pose. Do not blend a stock death
+	// animation over it; this also preserves fatal live-hit ragdolls.
 	if (CPedRagdollRuntime::IsActive(this) || animId == ANIM_STD_NUM) {
 		bIsPedDieAnimPlaying = false;
 	} else {

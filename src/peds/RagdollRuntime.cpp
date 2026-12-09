@@ -327,8 +327,8 @@ CPedRagdollRuntime::Start(CPed *ped, int dieAnim)
     if (dieAnim == ANIM_STD_DROWN || ped->bIsInWater || ped->bIsDrowning) {
         ++stats.refused; return;
     }
-    // ANIM_STD_NUM is also used when starting a live-hit ragdoll.
-    // Vehicle-entry and drowning exclusions above still apply.
+    // ANIM_STD_NUM is also used as a neutral capture request for a live-hit
+    // ragdoll. The caller has already excluded vehicle/water cases above.
 
     RuntimeSlot *slot = nil;
     for (int i = 0; i < MAX_RAGDOLL_PEDS; ++i) {
@@ -431,11 +431,19 @@ CPedRagdollRuntime::Update(CPed *ped, float dt)
     if (slot == nil || dt <= 0.0f)
         return;
 
-    // Keep the simulation active for both living hit-reaction ragdolls and
-    // corpses. Water or invalid physics still returns control to animation.
+    // Fatal peds stay in ragdoll. A living ped keeps simulating until the
+    // body settles, then the physics slot is released and the game's own
+    // get-up state machine takes over. PED_DIE is the decisive fatal marker:
+    // InflictDamage can start the ragdoll before it subtracts health.
     if (ped->bIsInWater || !slot->physics.IsHealthy()) {
         ++stats.fellBack;
         ReleaseSlot(slot);
+        return;
+    }
+    if (ped->m_nPedState != PED_DIE && slot->physics.IsAsleep()) {
+        ReleaseSlot(slot);
+        if (ped->m_fHealth > 0.0f && !ped->bIsInWater)
+            ped->SetGetUp();
         return;
     }
 
@@ -631,14 +639,17 @@ CPedRagdollRuntime::OnDamage(CPed *victim, CEntity *source, eWeaponType method,
     pending.particle = I::ParticleForPiece(pedPiece);
     pending.speedOverride = speedOverride;
 
-    // Start immediately on a qualifying weapon/vehicle hit, not only when
-    // health reaches zero. Start captures the current animated pose.
+    // Start before InflictDamage subtracts health. If this hit is fatal,
+    // SetDie changes the state to PED_DIE later in the same call and Update
+    // will keep the corpse ragdolled. Otherwise the body can recover.
     Start(victim, ANIM_STD_NUM);
     slot = FindSlot(victim);
     if (slot != nil && pending.ped == victim) {
         ApplyHitToSlot(slot, pending.dirAway, pending.cls, pending.scale,
                        pending.particle, pending.speedOverride);
         pending.ped = nil;
+        if (victim->m_fHealth > 0.0f && victim->m_nPedState != PED_DIE)
+            victim->SetPedState(PED_FALL);
     }
 }
 
@@ -675,6 +686,15 @@ CPedRagdollRuntime::OnExplosion(CPed *victim, const CVector &origin, float stren
     pending.scale = I::Scale(I::HIT_EXPLOSION, 0.0f, strength01);
     pending.particle = 0;
     pending.speedOverride = 0.0f;
+    Start(victim, ANIM_STD_NUM);
+    slot = FindSlot(victim);
+    if (slot != nil && pending.ped == victim) {
+        ApplyHitToSlot(slot, pending.dirAway, pending.cls, pending.scale,
+                       pending.particle, pending.speedOverride);
+        pending.ped = nil;
+        if (victim->m_fHealth > 0.0f && victim->m_nPedState != PED_DIE)
+            victim->SetPedState(PED_FALL);
+    }
 }
 
 void
