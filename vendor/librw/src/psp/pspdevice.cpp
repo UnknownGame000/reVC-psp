@@ -152,9 +152,12 @@ static RwStateCache rs;
 // row change nothing: the flush is skipped then)
 static bool rsDirty = true;	// texture part
 static bool rsStateDirty = true;	// blending, alpha test, depth, cull
-// 1: a pixel is only drawn if it is strictly nearer than what is there, so shapes that
-// overlap themselves (the flat shadow of a person) are darkened once. Set by the game.
+// Set by the game for the flat shadow of a person (the copy overlaps itself: arms, gun):
+// 0: normal. 2: only the depth is written (colour masked). The colour pass that follows
+// uses normal depth testing and passes only where it was the nearest in the depth pass,
+// so every spot of ground is darkened once.
 int32 strictDepth = 0;
+static int32 gePixelMask = -1;
 void setStrictDepth(int32 on) { if(on != strictDepth){ strictDepth = on; rsStateDirty = true; } }
 
 // what we last sent to the GE
@@ -711,7 +714,7 @@ flushRenderState(void)
 
 		// depth
 		int32 depthTest = rs.ztest || rs.zwrite;
-		int32 depthFunc = rs.ztest ? (strictDepth ? GU_GREATER : GU_GEQUAL) : GU_ALWAYS;
+		int32 depthFunc = rs.ztest ? GU_GEQUAL : GU_ALWAYS;
 		int32 depthMask = rs.zwrite ? 0 : 1;	// 1 disables writes
 		if(force || depthTest != ge.depthTest){
 			if(depthTest) sceGuEnable(GU_DEPTH_TEST);
@@ -725,6 +728,11 @@ flushRenderState(void)
 		if(force || depthMask != ge.depthMask){
 			sceGuDepthMask(depthMask);
 			ge.depthMask = depthMask;
+		}
+		int32 pmask = strictDepth == 2 ? 1 : 0;
+		if(force || pmask != gePixelMask){
+			sceGuPixelMask(pmask ? 0xFFFFFFFF : 0);
+			gePixelMask = pmask;
 		}
 
 		// culling
