@@ -11,6 +11,9 @@ class CVector;
 // path). Milestone 8 adds bullet / melee / explosion / vehicle impulses;
 // milestone 9 adds the gameplay safety rules (vehicles, water, respawn,
 // ground sampling, entity follow, sleep, automatic fallback).
+// v5: a LIVING ped hit by a vehicle, a gun or a blast is knocked down into a
+// ragdoll (PED_FALL is held), then the game's own get-up takes over. Dead peds
+// stay ragdolls; the pool holds 32 bodies and recycles the farthest settled one.
 class CPedRagdollRuntime
 {
 public:
@@ -39,6 +42,7 @@ public:
         int refused;       // deaths that kept the normal animation
         int fellBack;      // ragdolls aborted (bad data / water / respawn)
         int hitsApplied;   // impulses applied
+        int knocked;       // living peds knocked down into a ragdoll (and later got up)
     };
     static void GetStats(Stats *out);
 };

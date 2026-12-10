@@ -265,38 +265,81 @@ CPedRagdollPhysics::SetupBody(const HingeLimit *hinges, uint8_t hingeCount,
 }
 
 void
-CPedRagdollPhysics::BuildFrames(void)
+CPedRagdollPhysics::ComputeFrame(uint8_t k, Frame *out) const
 {
     // chest: right = R shoulder - L shoulder (3 - 2), up = neck - torso (12 - 0)
     // pelvis: right = R hip - L hip (7 - 6), up = torso - hip middle
-    int k;
-    for (k = 0; k < 2; ++k) {
-        V r, u;
-        m_frames[k].ok = false;
-        if (k == 0) {
-            r = Sub3(m_particles[3].position, m_particles[2].position);
-            u = Sub3(m_particles[12].position, m_particles[0].position);
-        } else {
-            V mid = Mul3(Add3(m_particles[6].position, m_particles[7].position), 0.5f);
-            r = Sub3(m_particles[7].position, m_particles[6].position);
-            u = Sub3(m_particles[0].position, mid);
-        }
-        if (!Norm3(&r) || !Norm3(&u)) continue;
-        V f = Cross3(u, r);
-        if (!Norm3(&f)) continue;
-        r = Cross3(f, u);
-        if (m_facingFlip < 0.0f) { r = Mul3(r, -1.0f); f = Mul3(f, -1.0f); }
-        m_frames[k].right = r; m_frames[k].up = u; m_frames[k].forward = f;
-        m_frames[k].ok = true;
+    V r, u;
+    out->ok = false;
+    if (k == 0) {
+        r = Sub3(m_particles[3].position, m_particles[2].position);
+        u = Sub3(m_particles[12].position, m_particles[0].position);
+    } else {
+        V mid = Mul3(Add3(m_particles[6].position, m_particles[7].position), 0.5f);
+        r = Sub3(m_particles[7].position, m_particles[6].position);
+        u = Sub3(m_particles[0].position, mid);
     }
+    if (!Norm3(&r) || !Norm3(&u)) return;
+    V f = Cross3(u, r);
+    if (!Norm3(&f)) return;
+    r = Cross3(f, u);
+    if (m_facingFlip < 0.0f) { r = Mul3(r, -1.0f); f = Mul3(f, -1.0f); }
+    out->right = r; out->up = u; out->forward = f;
+    out->ok = true;
+}
+
+void
+CPedRagdollPhysics::BuildFrames(void)
+{
+    ComputeFrame(0, &m_frames[0]);
+    ComputeFrame(1, &m_frames[1]);
 }
 
 bool
 CPedRagdollPhysics::GetFrame(uint8_t frame, Vec3 *right, Vec3 *up, Vec3 *forward) const
 {
-    if (frame > 1 || !m_frames[frame].ok) return false;
-    *right = m_frames[frame].right; *up = m_frames[frame].up; *forward = m_frames[frame].forward;
+    // always from the CURRENT particle positions (the cached frames lag by a pass)
+    Frame fr;
+    if (frame > 1) return false;
+    ComputeFrame(frame, &fr);
+    if (!fr.ok) return false;
+    *right = fr.right; *up = fr.up; *forward = fr.forward;
     return true;
+}
+
+// The pelvis may twist against the chest by at most ~46 degrees. Without this
+// the hips could spin freely around the spine, and the waist mesh (skin is
+// weighted between the pelvis and chest bones) twisted into a knot.
+void
+CPedRagdollPhysics::ApplySpineTwist(void)
+{
+    const float kMaxTwist = 0.8f;      // radians
+    const float kMaxStep = 0.15f;      // radians corrected per call
+    if (!m_frames[0].ok || !m_frames[1].ok) return;
+    V axis = Add3(m_frames[0].up, m_frames[1].up);
+    if (!Norm3(&axis)) return;
+    V rc = Sub3(m_frames[0].right, Mul3(axis, Dot3(m_frames[0].right, axis)));
+    V rp = Sub3(m_frames[1].right, Mul3(axis, Dot3(m_frames[1].right, axis)));
+    if (!Norm3(&rc) || !Norm3(&rp)) return;
+    float angle = atan2f(Dot3(Cross3(rp, rc), axis), Dot3(rp, rc));   // pelvis -> chest
+    float excess = angle > kMaxTwist ? angle - kMaxTwist : (angle < -kMaxTwist ? angle + kMaxTwist : 0.0f);
+    if (excess == 0.0f) return;
+    float step = excess * 0.8f;
+    if (step > kMaxStep) step = kMaxStep;
+    if (step < -kMaxStep) step = -kMaxStep;
+    // turn the hips about the spine axis through the torso particle
+    {
+        float c = cosf(step), sn = sinf(step);
+        V pivot = m_particles[0].position;
+        for (int k = 6; k <= 7; ++k) {
+            Particle &p = m_particles[k];
+            V v = Sub3(p.position, pivot);
+            V rot = Add3(Add3(Mul3(v, c), Mul3(Cross3(axis, v), sn)),
+                         Mul3(axis, Dot3(axis, v) * (1.0f - c)));
+            Nudge(p, Sub3(Add3(pivot, rot), p.position));
+            Bleed(p, 0.93f);
+        }
+    }
 }
 
 float
@@ -388,6 +431,7 @@ CPedRagdollPhysics::ApplyLimits(void)
     uint8_t i;
     if (m_hingeCount == 0 && m_ballCount == 0) return;
     BuildFrames();
+    ApplySpineTwist();
     for (i = 0; i < m_ballCount; ++i) ApplyBall(m_balls[i]);
     for (i = 0; i < m_hingeCount; ++i) ApplyHinge(m_hinges[i]);
 }

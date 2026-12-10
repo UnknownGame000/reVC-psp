@@ -110,7 +110,9 @@ private:
     void SolveConstraints(void);
 
     struct Frame { Vec3 right, up, forward; bool ok; };
+    void ComputeFrame(uint8_t k, Frame *out) const;
     void BuildFrames(void);
+    void ApplySpineTwist(void);
     void ApplyHinge(const HingeLimit &h);
     void ApplyBall(const BallLimit &b);
     void ApplyLimits(void);

@@ -27,6 +27,11 @@ public:
                             const CPedRagdollPhysics::Vec3 &to, float out[9]);
     static CPedRagdollPhysics::Vec3 Rotate(const float m[9],
                             const CPedRagdollPhysics::Vec3 &v);
+    // Carry a vector from one orthonormal frame to another: express v in `from`
+    // and rebuild it in `to` (used to move torso / pelvis bones with their
+    // body frames, twist included).
+    static CPedRagdollPhysics::Vec3 TransferByBasis(const CPedRagdollPhysics::Vec3 &v,
+                            const Basis &from, const Basis &to);
 
     static bool BuildFromSegment(const CPedRagdollPhysics::Vec3 &start,
                                  const CPedRagdollPhysics::Vec3 &end,

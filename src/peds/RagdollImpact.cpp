@@ -6,13 +6,13 @@ namespace {
         {  0.0f, 0.0f, 0.0f, 0.0f }, // HIT_NONE
         {  3.2f, 0.8f, 2.4f, 0.0f }, // HIT_PISTOL   (bullets: 2x the first tuning)
         {  2.6f, 0.6f, 2.0f, 0.0f }, // HIT_SMG
-        { 13.5f, 3.0f, 5.0f, 1.8f }, // HIT_SHOTGUN (retuned for the stiffer limited body)
+        { 16.0f, 3.4f, 5.5f, 1.8f }, // HIT_SHOTGUN (retuned for the stiffer limited body)
         {  6.4f, 1.6f, 4.0f, 0.8f }, // HIT_RIFLE
-        { 17.0f, 3.6f, 7.0f, 1.8f }, // HIT_SNIPER
+        { 19.0f, 3.8f, 7.5f, 1.8f }, // HIT_SNIPER
         {  4.4f, 1.0f, 2.8f, 0.4f }, // HIT_HEAVY
         {  1.4f, 0.3f, 1.5f, 0.0f }, // HIT_MELEE_LIGHT
         {  2.8f, 0.6f, 2.5f, 0.4f }, // HIT_MELEE_HEAVY
-        { 12.5f, 7.5f, 4.0f, 3.5f }, // HIT_EXPLOSION (retuned: limits absorb energy)
+        { 16.0f, 9.0f, 4.5f, 3.5f }, // HIT_EXPLOSION (retuned: limits absorb energy)
         {  0.0f, 1.5f, 3.0f, 1.5f }, // HIT_VEHICLE original values (horizontal comes from car speed); scaled by VehicleImpactScale()
         {  0.0f, 0.0f, 0.0f, 0.0f }  // HIT_FLAME
     };

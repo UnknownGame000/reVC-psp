@@ -120,3 +120,13 @@ CPedRagdollJointFrames::Rotate(const float m[9], const V3 &v)
              m[6]*v.x + m[7]*v.y + m[8]*v.z };
     return r;
 }
+
+CPedRagdollPhysics::Vec3
+CPedRagdollJointFrames::TransferByBasis(const V3 &v, const Basis &from, const Basis &to)
+{
+    float a = Dot(from.right, v), b = Dot(from.up, v), c = Dot(from.at, v);
+    V3 r = { to.right.x*a + to.up.x*b + to.at.x*c,
+             to.right.y*a + to.up.y*b + to.at.y*c,
+             to.right.z*a + to.up.z*b + to.at.z*c };
+    return r;
+}
