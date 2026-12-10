@@ -30,7 +30,7 @@ namespace rw { namespace psp { void setStrictDepth(int32 on); extern int32 decal
 // lights lower than this count as this high (keeps shadows from getting too long)
 #define MIN_ELEV 0.5f
 // longest shadow = this many times the height
-#define MAX_SKEW 1.8f
+#define MAX_SKEW 1.2f
 // how dark the copy is, compared with the shadow strength of the time of day
 #define SHADOW_ALPHA_SCALE 0.55f
 // how far away a wall can be and still get the shadow (metres)
@@ -212,6 +212,29 @@ SquashMatrix(RwMatrix *m, const CVector &n, float d, const CVector &D)
 	m->pos.z += D.z * t;
 }
 
+// Two passes: first only the depth (the nearest bit of the flat copy at every pixel),
+// then the colour, which only passes where it is that nearest bit. Where arms, gun and
+// body overlap, the ground is darkened once and not twice.
+static void
+DrawPasses(RpClump *clump, RpAtomic *wep, RwFrame *frame, const RwMatrix *flat, PlanarCtx *ctx)
+{
+	for(int32 pass = 0; pass < 2; pass++){
+		rw::psp::setStrictDepth(pass == 0 ? 2 : 0);
+		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)(pass == 0 ? TRUE : FALSE));
+		RpClumpForAllAtomics(clump, PlanarAtomicCB, ctx);
+		if(flat){
+			RwMatrix back = *RwFrameGetMatrix(frame);
+			*RwFrameGetMatrix(frame) = *flat;
+			RwFrameUpdateObjects(frame);
+			PlanarAtomicCB(wep, ctx);
+			*RwFrameGetMatrix(frame) = back;
+			RwFrameUpdateObjects(frame);
+		}
+	}
+	rw::psp::setStrictDepth(0);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+}
+
 // Draws the person (and the gun in the hand) squashed onto one plane.
 static void
 DrawOnPlane(CPed *ped, RpClump *clump, RpHAnimHierarchy *hier, const CVector &n, float d, const CVector &D, uint8 alpha)
@@ -239,19 +262,18 @@ DrawOnPlane(CPed *ped, RpClump *clump, RpHAnimHierarchy *hier, const CVector &n,
 
 	PlanarCtx ctx;
 	ctx.alpha = alpha;
-	RpClumpForAllAtomics(clump, PlanarAtomicCB, &ctx);
 
 	if(weapon){
 		RwFrame *frame = RpAtomicGetFrame(wep);
+		RwMatrix oldm = *RwFrameGetMatrix(frame);
 		RwMatrix flat = hand;
 		SquashMatrix(&flat, n, d, D);
-		*RwFrameGetMatrix(frame) = flat;
-		RwFrameUpdateObjects(frame);
-		PlanarAtomicCB(wep, &ctx);
+		DrawPasses(clump, wep, frame, &flat, &ctx);
 		// back to where the game put it
-		*RwFrameGetMatrix(frame) = hand;
+		*RwFrameGetMatrix(frame) = oldm;
 		RwFrameUpdateObjects(frame);
-	}
+	}else
+		DrawPasses(clump, nil, nil, nil, &ctx);
 
 	memcpy(mats, saved, num * sizeof(RwMatrix));
 }
@@ -372,15 +394,12 @@ CPlanarShadows::Render(void)
 	RwRenderStateSet(rwRENDERSTATESRCBLEND,          (void *)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND,         (void *)rwBLENDINVSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-	// depth is written and has to be strictly nearer: where the copy overlaps itself
-	// (gun, arms) the ground is darkened only once
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)TRUE);
+	// (depth is written by the first pass of each copy, see DrawPasses)
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS,    (void *)rwTEXTUREADDRESSWRAP);
-	// strictly nearer is only reliable with some room: pull the copy towards the camera
+	// room between the copy and the ground: pull the copy towards the camera
 	int32 oldBias = rw::psp::decalDepthBias;
 	rw::psp::decalDepthBias = oldBias + SHADOW_EXTRA_BIAS > 15 ? 15 : oldBias + SHADOW_EXTRA_BIAS;
-	rw::psp::setStrictDepth(1);
 	// the copy is seen from above: back faces of the squashed model are
 	// the ones turned away, so every spot of ground is darkened once
 	RwRenderStateSet(rwRENDERSTATECULLMODE,          (void *)rwCULLMODECULLBACK);
