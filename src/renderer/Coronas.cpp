@@ -441,9 +441,6 @@ CCoronas::Render(void)
 	POP_RENDERGROUP();
 }
 
-// how strong the reflections are on a dry road (0 = only when wet, like the original)
-#define DRY_ROAD_REFLECTION 0.25f
-
 void
 CCoronas::RenderReflections(void)
 {
@@ -454,13 +451,7 @@ CCoronas::RenderReflections(void)
 	CColPoint point;
 	CEntity *entity;
 
-#ifdef PSP
-	// "Road Reflection Fix": the lights are mirrored in the road also when it is dry (a little)
-	float wetRoads = CWeather::WetRoads > DRY_ROAD_REFLECTION ? CWeather::WetRoads : DRY_ROAD_REFLECTION;
-#else
-	float wetRoads = CWeather::WetRoads;
-#endif
-	if(wetRoads > 0.0f){
+	if(CWeather::WetRoads > 0.0f){
 		PUSH_RENDERGROUP("CCoronas::RenderReflections");
 
 		CSprite::InitSpriteBuffer();
@@ -511,7 +502,7 @@ CCoronas::RenderReflections(void)
 						distanceFade = Clamp(distanceFade, 0.0f, 1.0f);
 						float recipz = 1.0f/RwCameraGetNearClipPlane(Scene.camera);
 						float heightFade = (20.0f - aCoronas[i].heightAboveRoad)/20.0f;
-						int intensity = distanceFade*heightFade * 230.0 * wetRoads;
+						int intensity = distanceFade*heightFade * 230.0 * CWeather::WetRoads;
 
 						CSprite::RenderBufferedOneXLUSprite(
 #ifdef FIX_BUGS
