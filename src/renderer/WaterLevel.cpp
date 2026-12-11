@@ -89,6 +89,101 @@ PspWaterColour(RwIm3DVertex *v, int32 r, int32 g, int32 b, int32 a, float x, flo
 }
 #define RwIm3DVertexSet_RGBA_P(vert, rgba, x, y, z) PspWaterColour(vert, (rgba).red, (rgba).green, (rgba).blue, (rgba).alpha, x, y, z)
 #define PspWaterColourBlend(vert, c, a, x, y, z) PspWaterColour(vert, (c).red, (c).green, (c).blue, a, x, y, z)
+
+// The mirror image. Just before the sea is drawn the picture (sky, clouds, the world) is
+// copied; then the sea is drawn a second time with that copy turned upside down at the
+// horizon line, see-through towards the camera and solid towards the horizon.
+namespace rw { namespace psp { void captureFrame(void); Raster *frameCopyRaster(void); } }
+#define REFLECT_ALPHA 0.65f	// how strong the mirror is at the horizon (0..1)
+static bool  gReflect;		// the mirror pass is on while the sea is drawn
+static float gReflHorizon;	// where the horizon is on the screen (0 top, 1 bottom)
+static float gReflVW, gReflVH;	// half size of the view window
+
+static bool
+PspReflectBegin(void)
+{
+#if PSP_REAL_WATER
+	const CVector &cam = TheCamera.GetPosition();
+	if(cam.z < 0.8f)
+		return false;
+	CVector fwd = TheCamera.GetForward();
+	float fl = Sqrt(fwd.x*fwd.x + fwd.y*fwd.y);
+	if(fl < 0.15f)	// looking down: no horizon
+		return false;
+	CVector far(cam.x + fwd.x/fl*2000.0f, cam.y + fwd.y/fl*2000.0f, cam.z);
+	CVector vv = TheCamera.m_viewMatrix * far;
+	if(vv.z < 1.0f)
+		return false;
+	const RwV2d *vw = RwCameraGetViewWindow(Scene.camera);
+	gReflVW = vw->x;
+	gReflVH = vw->y;
+	gReflHorizon = 0.5f - 0.5f * (vv.y/vv.z) / gReflVH;
+	if(rw::psp::frameCopyRaster() == nil)
+		return false;
+	rw::psp::captureFrame();
+	return true;
+#else
+	return false;
+#endif
+}
+
+static void
+PspReflectPass(RwIm3DVertex *verts, int32 nv, RwImVertexIndex *idx, int32 ni)
+{
+	const CVector &cam = TheCamera.GetPosition();
+	bool any = false;
+	for(int32 i = 0; i < nv; i++){
+		RwIm3DVertex *v = &verts[i];
+		float x = v->getX(), y = v->getY(), z = v->getZ();
+		float h = cam.z - z;
+		CVector vv = TheCamera.m_viewMatrix * CVector(x, y, z);
+		float a = 0.0f, u = 0.0f, t = 0.0f;
+		if(vv.z > 0.5f && h > 0.3f){
+			float sx = 0.5f + 0.5f * (vv.x/vv.z) / gReflVW;
+			float sy = 0.5f - 0.5f * (vv.y/vv.z) / gReflVH;
+			float ry = 2.0f*gReflHorizon - sy;	// the same spot mirrored at the horizon
+			float dx = x - cam.x, dy = y - cam.y;
+			float cosT = h / Sqrt(dx*dx + dy*dy + h*h);
+			float f = 1.0f - cosT;
+			f = f*f*f;
+			// nothing to show where the copy has no picture: fade at its edges
+			float ex = Min(sx, 1.0f - sx) * 8.0f;
+			float ey = ry * 8.0f;
+			if(ex > 1.0f) ex = 1.0f;
+			if(ey > 1.0f) ey = 1.0f;
+			if(ex < 0.0f) ex = 0.0f;
+			if(ey < 0.0f) ey = 0.0f;
+			a = REFLECT_ALPHA * f * ex * ey;
+			u = sx * (480.0f/512.0f);
+			t = ry * (272.0f/512.0f);
+			if(a > 0.01f)
+				any = true;
+		}
+		v->setU(u);
+		v->setV(t);
+		v->setColor(255, 255, 255, (uint8)(a * 255.0f));
+	}
+	if(!any)
+		return;
+
+	intptr_t oldFilter = 0, oldAddr = 0;
+	RwRenderStateGet(rwRENDERSTATETEXTUREFILTER, &oldFilter);
+	RwRenderStateGet(rwRENDERSTATETEXTUREADDRESS, &oldAddr);
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)rw::psp::frameCopyRaster());
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+	if ( RwIm3DTransform(verts, nv, nil, rwIM3D_VERTEXUV) )
+	{
+		RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, idx, ni);
+		RwIm3DEnd();
+	}
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gpWaterRaster);
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)oldFilter);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)oldAddr);
+}
 #else
 #define RwIm3DVertexSet_RGBA_P(vert, rgba, x, y, z) RwIm3DVertexSet_RGBA(vert, rgba)
 #define PspWaterColourBlend(vert, c, a, x, y, z) RwIm3DVertexSetRGBA(vert, (c).red, (c).green, (c).blue, a)
@@ -977,6 +1072,9 @@ CWaterLevel::RenderWater()
 	if ( !CGame::CanSeeWaterFromCurrArea() )
 		return;
 	
+#ifdef PSP
+	gReflect = PspReflectBegin();
+#endif
 	_GetCamBounds(&bUseCamStartY, &bUseCamEndY, &bUseCamStartX, &bUseCamEndX);
 
 	float fHugeSectorMaxRenderDist    = _GetWaterDrawDist();
@@ -1236,6 +1334,9 @@ CWaterLevel::RenderWater()
 	}
 	
 	RenderAndEmptyRenderBuffer();
+#ifdef PSP
+	gReflect = false;
+#endif
 
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
@@ -3003,6 +3104,11 @@ CWaterLevel::RenderAndEmptyRenderBuffer()
 			RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
 			RwIm3DEnd();
 		}
+#ifdef PSP
+		// (changes the vertices: the last thing done with them)
+		if ( gReflect )
+			PspReflectPass(TempBufferRenderVertices, TempBufferVerticesStored, TempBufferRenderIndexList, TempBufferIndicesStored);
+#endif
 	}
 	
 	TempBufferIndicesStored = 0;
