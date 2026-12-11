@@ -282,6 +282,8 @@ extern uint32 tessStats[4];
 extern bool32 envMapEnabled;
 extern int32 worldDepthBias;	// depth units towards the camera, set by the game for roads
 extern int32 decalDepthBias;	// extra for alpha blended geometry
+extern int32 strictDepth;
+void setStrictDepth(int32 on);	// see pspdevice.cpp
 void setLighting(int32 on);
 void setBoneMatrix(int32 slot, const Matrix *mat);
 void setWorldMatrixCameraSpace(const Matrix *mat);
@@ -294,6 +296,8 @@ void invalidateLightingCache(void);
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);
+void captureFrame(void);	// copy of the picture so far (water reflection)
+Raster *frameCopyRaster(void);	// texture over that copy
 extern volatile uint32 geSyncStart;	// when the CPU started waiting for the GE (0: not waiting)
 void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before the HUD; 0 = off
 extern uint32 frameCounter;

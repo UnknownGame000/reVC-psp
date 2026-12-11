@@ -152,6 +152,13 @@ static RwStateCache rs;
 // row change nothing: the flush is skipped then)
 static bool rsDirty = true;	// texture part
 static bool rsStateDirty = true;	// blending, alpha test, depth, cull
+// Set by the game for the flat shadow of a person (the copy overlaps itself: arms, gun):
+// 0: normal. 2: only the depth is written (colour masked). The colour pass that follows
+// uses normal depth testing and passes only where it was the nearest in the depth pass,
+// so every spot of ground is darkened once.
+int32 strictDepth = 0;
+static int32 gePixelMask = -1;
+void setStrictDepth(int32 on) { if(on != strictDepth){ strictDepth = on; rsStateDirty = true; } }
 
 // what we last sent to the GE
 struct GeState {
@@ -721,6 +728,11 @@ flushRenderState(void)
 		if(force || depthMask != ge.depthMask){
 			sceGuDepthMask(depthMask);
 			ge.depthMask = depthMask;
+		}
+		int32 pmask = strictDepth == 2 ? 1 : 0;
+		if(force || pmask != gePixelMask){
+			sceGuPixelMask(pmask ? 0xFFFFFFFF : 0);
+			gePixelMask = pmask;
 		}
 
 		// culling
@@ -2010,6 +2022,50 @@ motionBlur(int32 alpha)
 	sceGuCopyImage(GU_PSM_5650, 0, 0, SCR_WIDTH, SCR_HEIGHT, BUF_WIDTH, cur, 0, 0, BUF_WIDTH, acc);
 	sceGuTexSync();
 	blurValid = true;
+}
+
+// Water reflection: a copy of the picture (sky, world; before the sea is drawn) kept in
+// VRAM behind the blur buffer. frameCopyRaster() is a texture over it, so the game can draw
+// the sea a second time, mirrored at the horizon, with the usual calls.
+#define REFLECT_REL (5*FB_SIZE)	// 6*FB_SIZE (1.6 MB) is still inside the 2 MB of VRAM
+static Raster *reflectRaster;
+
+void
+captureFrame(void)
+{
+	ensureFrame();
+	if(listFull)
+		return;
+	uint8 *edram = (uint8*)sceGeEdramGetAddr();
+	sceGuCopyImage(GU_PSM_5650, 0, 0, SCR_WIDTH, SCR_HEIGHT, BUF_WIDTH, edram + (uintptr)fbRel[drawIdx],
+		0, 0, BUF_WIDTH, edram + REFLECT_REL);
+	sceGuTexSync();
+}
+
+Raster*
+frameCopyRaster(void)
+{
+	if(reflectRaster == nil){
+		Raster *r = Raster::create(512, 512, 16, Raster::C565 | Raster::TEXTURE | Raster::DONTALLOCATE, PLATFORM_PSP);
+		if(r == nil)
+			return nil;
+		PspRaster *n = GETPSPRASTEREXT(r);
+		n->psm = PSM_5650;
+		n->data = (uint8*)sceGeEdramGetAddr() + REFLECT_REL;
+		n->palette = nil;
+		n->levelOffset[0] = 0;
+		n->levelWidth[0] = 512;
+		n->levelHeight[0] = 512;
+		n->levelBufWidth[0] = 512;
+		n->dataSize = 0;
+		n->numLevels = 1;
+		n->swizzled = 0;
+		n->hasAlpha = 0;
+		n->ownsData = 0;
+		n->vram = 1;
+		reflectRaster = r;
+	}
+	return reflectRaster;
 }
 
 Image*
