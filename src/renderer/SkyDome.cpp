@@ -43,7 +43,7 @@ LoadDome(const char *name, float *radius)
 		return nil;
 	RwTexDictionary *txd = nil;
 	if(RwStreamFindChunk(stream, rwID_TEXDICTIONARY, nil, nil))
-		txd = RwTexDictionaryStreamRead(stream);
+		txd = rw::TexDictionary::streamRead(stream);
 	RwStreamClose(stream, nil);
 	if(txd == nil)
 		return nil;
