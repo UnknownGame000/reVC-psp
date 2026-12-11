@@ -14,6 +14,7 @@
 #include "Timecycle.h"
 #include "Renderer.h"
 #include "Clouds.h"
+#include "SkyDome.h"
 
 #define SMALLSTRIPHEIGHT 4.0f
 #define HORIZSTRIPHEIGHT 48.0f
@@ -112,6 +113,9 @@ uint8 BowBlue[6] = { 0, 0, 0, 10, 30, 30 };
 void
 CClouds::Render(void)
 {
+#ifdef PSP
+	CSkyDome::Render();
+#endif
 #ifdef PSP
 	if(rw::psp::fxTest == 103) return;
 #endif
